@@ -1,5 +1,6 @@
 package br.com.beyondtime.auth.controller;
 
+import br.com.beyondtime.auth.dto.AuthMeResponse;
 import br.com.beyondtime.auth.dto.AuthResponse;
 import br.com.beyondtime.auth.dto.ChangePasswordRequest;
 import br.com.beyondtime.auth.dto.DeleteAccountRequest;
@@ -94,8 +95,9 @@ public class AuthController {
     }
 
     @GetMapping("/me")
-    public ResponseEntity<AuthenticatedUser> me(@AuthenticationPrincipal AuthenticatedUser currentUser) {
-        return ResponseEntity.ok(requireAuthenticatedUser(currentUser));
+    public ResponseEntity<AuthMeResponse> me(@AuthenticationPrincipal AuthenticatedUser currentUser) {
+        AuthenticatedUser user = requireAuthenticatedUser(currentUser);
+        return ResponseEntity.ok(authService.getCurrentUserInfo(user));
     }
 
     @DeleteMapping("/account")
