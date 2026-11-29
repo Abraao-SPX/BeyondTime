@@ -55,7 +55,16 @@ export function HomePlaceholderScreen({
   onSignOut,
   onDeleteAccount,
 }: HomePlaceholderScreenProps) {
-  const { palette, isDark, toggleTheme, fontScale, cycleFontScale, fs } = useTheme();
+  const {
+    palette,
+    isDark,
+    highContrast,
+    toggleTheme,
+    toggleHighContrast,
+    fontScale,
+    cycleFontScale,
+    fs,
+  } = useTheme();
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [showLgpdModal, setShowLgpdModal] = useState(false);
   const [lgpdExport, setLgpdExport] = useState<LgpdExportResponseDto | null>(null);
@@ -157,6 +166,33 @@ export function HomePlaceholderScreen({
           >
             <Text style={[styles.smallA11yText, { color: palette.textPrimary }]}>
               Aa {Math.round(fontScale * 100)}%
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            onPress={toggleHighContrast}
+            accessibilityRole="button"
+            accessibilityLabel={
+              highContrast
+                ? 'Desativar modo de alto contraste AAA'
+                : 'Ativar modo de alto contraste AAA'
+            }
+            accessibilityState={{ selected: highContrast }}
+            style={[
+              styles.smallA11yBtn,
+              {
+                backgroundColor: highContrast ? palette.primary : palette.background,
+                borderColor: highContrast ? palette.borderStrong : palette.border,
+              },
+            ]}
+          >
+            <Text
+              style={[
+                styles.smallA11yText,
+                { color: highContrast ? palette.textOnPrimary : palette.textPrimary },
+              ]}
+            >
+              {highContrast ? 'AAA Ativo' : 'Alto Contraste'}
             </Text>
           </TouchableOpacity>
 
