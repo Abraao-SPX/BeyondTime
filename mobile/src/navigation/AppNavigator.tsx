@@ -9,6 +9,7 @@ import {
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { BottomTabBar } from '../components/BottomTabBar';
+import { ReportContactModalRF12 } from '../components/ReportContactModalRF12';
 import { ChatThreadScreen } from '../screens/ChatThreadScreen';
 import { ConversationsScreen } from '../screens/ConversationsScreen';
 import { DiscoverScreen, type LikeActionResult } from '../screens/DiscoverScreen';
@@ -25,8 +26,10 @@ import {
 } from '../services/authService';
 import { clearLocalChatE2eeData } from '../services/chatE2eeCrypto';
 import {
+  checkChatMessageAntifraud,
   createBlockContact,
   createChatStompConnection,
+  createModerationReport,
   decryptChatMediaToUri,
   deleteBlockContact,
   encodeChatPayload,
@@ -35,6 +38,7 @@ import {
   fetchChatConversations,
   fetchConversationMessages,
   fetchDiscoveryProfiles,
+  formatIsoDateToBr,
   initMobileChatE2ee,
   mapBlockDtoToBlockedContact,
   mapConversationDtoToChatConversation,
@@ -66,9 +70,32 @@ import type {
   ChatConversation,
   ChatMessage,
   MainTab,
+  ModerationReasonCode,
   RankedDiscoveryProfile,
   SendMessageOptions,
 } from '../types/social';
+
+interface PendingReportTargetMobile {
+  id: string;
+  fullName: string;
+  age: number;
+  city: string;
+  photoUrl: string;
+  conversationId?: string;
+  defaultReasonCode: ModerationReasonCode;
+}
+
+function mapRiskLabelToDefaultReason(riskLabel?: string): ModerationReasonCode {
+  switch ((riskLabel || '').toUpperCase()) {
+    case 'AMEACA_EXTORSAO':
+      return 'HARASSMENT';
+    case 'LINK_MALICIOSO':
+    case 'MENSAGEM_SUSPEITA':
+      return 'SPAM';
+    default:
+      return 'MONEY_OR_PIX_REQUEST';
+  }
+}
 
 function parseGoal(goal?: string): RelationshipGoal {
   const lower = (goal || '').trim().toLowerCase();
@@ -97,12 +124,30 @@ function getFriendlyApiError(error: unknown, fallback: string): string {
 }
 
 function mergeMessagesUnique(existing: ChatMessage[], incoming: ChatMessage[]): ChatMessage[] {
-  const seen = new Set<string>();
+  const indexById = new Map<string, number>();
   const merged: ChatMessage[] = [];
   for (const msg of [...existing, ...incoming]) {
-    if (seen.has(msg.id)) continue;
-    seen.add(msg.id);
-    merged.push(msg);
+    const existingIndex = indexById.get(msg.id);
+    if (existingIndex === undefined) {
+      indexById.set(msg.id, merged.length);
+      merged.push(msg);
+      continue;
+    }
+    const prev = merged[existingIndex];
+    if (
+      (!prev.antifraudAlert && msg.antifraudAlert) ||
+      (!prev.photoUrl && msg.photoUrl) ||
+      (!prev.audioUri && msg.audioUri) ||
+      (!prev.read && msg.read)
+    ) {
+      merged[existingIndex] = {
+        ...prev,
+        antifraudAlert: prev.antifraudAlert ?? msg.antifraudAlert,
+        photoUrl: prev.photoUrl ?? msg.photoUrl,
+        audioUri: prev.audioUri ?? msg.audioUri,
+        read: Boolean(prev.read || msg.read),
+      };
+    }
   }
   return merged;
 }
@@ -129,9 +174,13 @@ export function AppNavigator() {
   const [blockedContacts, setBlockedContacts] = useState<BlockedContactMobile[]>([]);
   const [isLoadingWave2, setIsLoadingWave2] = useState(false);
   const [wave2Error, setWave2Error] = useState<string | null>(null);
+  const [safetyFeedback, setSafetyFeedback] = useState<string | null>(null);
+  const [pendingReport, setPendingReport] = useState<PendingReportTargetMobile | null>(null);
+  const [isSubmittingReport, setIsSubmittingReport] = useState(false);
 
   const stompRef = useRef<ChatStompConnection | null>(null);
   const myKeyPairRef = useRef<LocalChatKeyPair | null>(null);
+  const checkedAntifraudIdsRef = useRef<Set<string>>(new Set());
   const activeConversationIdRef = useRef<string | null>(activeConversationId);
   const conversationsRef = useRef<ChatConversation[]>(conversations);
   const activeSessionRef = useRef<AuthSession | null>(authSession);
@@ -173,6 +222,56 @@ export function AppNavigator() {
         : { ...msg, audioUri: resolvedUri };
     },
     []
+  );
+
+  const analyzeIncomingMessageAsync = useCallback(
+    (session: AuthSession, conversationId: string, msg: ChatMessage) => {
+      if (msg.sender !== 'other') return;
+      if (msg.kind && msg.kind !== 'text') return;
+      const trimmed = msg.text?.trim() ?? '';
+      if (trimmed.length < 6 || trimmed.startsWith('[Mensagem protegida')) return;
+      if (checkedAntifraudIdsRef.current.has(msg.id)) return;
+      checkedAntifraudIdsRef.current.add(msg.id);
+
+      void checkChatMessageAntifraud(session, trimmed, {
+        conversationId,
+        messageId: msg.id,
+      }).then((result) => {
+        if (!result?.alert || !isSessionCurrent(session)) return;
+        const educationalTitle =
+          result.educationalTitle || 'Dica de Segurança do Anjo da Guarda';
+        const educationalMessage =
+          result.educationalMessage ||
+          'Atenção: esta mensagem contém sinais que merecem cautela. Proteja seus dados pessoais e financeiros.';
+
+        setConversations((prev) =>
+          prev.map((conv) => {
+            if (conv.id !== conversationId) return conv;
+            return {
+              ...conv,
+              messages: conv.messages.map((item) =>
+                item.id === msg.id
+                  ? {
+                      ...item,
+                      antifraudAlert: {
+                        riskLabel: result.riskLabel,
+                        confidencePercent: result.confidencePercent,
+                        educationalTitle,
+                        educationalMessage,
+                        strikeCountInConversation: result.strikeCountInConversation,
+                        escalatedWarning: result.escalatedWarning,
+                        senderPreventivelySuspended: result.senderPreventivelySuspended,
+                        auditTicketCode: result.auditTicketCode,
+                      },
+                    }
+                  : item
+              ),
+            };
+          })
+        );
+      });
+    },
+    [isSessionCurrent]
   );
 
   const blockedProfileIds = useMemo(
@@ -368,6 +467,7 @@ export function AppNavigator() {
           }
 
           appendMessageDeduplicated(incoming.conversationId, mappedMsg, true);
+          analyzeIncomingMessageAsync(session, incoming.conversationId, mappedMsg);
 
           if (
             mappedMsg.sender === 'other' &&
@@ -419,7 +519,14 @@ export function AppNavigator() {
         stompRef.current = null;
       }
     };
-  }, [appendMessageDeduplicated, authSession, hydrateMessageMedia, reloadConversations, route]);
+  }, [
+    analyzeIncomingMessageAsync,
+    appendMessageDeduplicated,
+    authSession,
+    hydrateMessageMedia,
+    reloadConversations,
+    route,
+  ]);
 
   // Suporte defensivo ao botão físico Voltar no Android
   useEffect(() => {
@@ -457,6 +564,7 @@ export function AppNavigator() {
     );
     activeSessionRef.current = null;
     myKeyPairRef.current = null;
+    checkedAntifraudIdsRef.current.clear();
     if (stompRef.current) {
       stompRef.current.disconnect();
       stompRef.current = null;
@@ -468,6 +576,8 @@ export function AppNavigator() {
     setConversations([]);
     setBlockedContacts([]);
     setActiveConversationId(null);
+    setPendingReport(null);
+    setSafetyFeedback(null);
     setWave2Error(null);
     setActiveTab('discover');
     setRoute('splash');
@@ -477,6 +587,7 @@ export function AppNavigator() {
     const currentSession = authSession;
     activeSessionRef.current = null;
     myKeyPairRef.current = null;
+    checkedAntifraudIdsRef.current.clear();
     if (stompRef.current) {
       stompRef.current.disconnect();
       stompRef.current = null;
@@ -487,6 +598,8 @@ export function AppNavigator() {
     setConversations([]);
     setBlockedContacts([]);
     setActiveConversationId(null);
+    setPendingReport(null);
+    setSafetyFeedback(null);
     setWave2Error(null);
     setActiveTab('discover');
     setRoute('splash');
@@ -590,6 +703,9 @@ export function AppNavigator() {
               };
             })
           );
+          for (const msg of decoded) {
+            analyzeIncomingMessageAsync(session, conversationId, msg);
+          }
           setWave2Error(null);
         } catch (error) {
           if (!isSessionCurrent(session)) return;
@@ -608,7 +724,7 @@ export function AppNavigator() {
         }
       })();
     },
-    [authSession, hydrateMessageMedia, isSessionCurrent]
+    [analyzeIncomingMessageAsync, authSession, hydrateMessageMedia, isSessionCurrent]
   );
 
   const handleMutualConnection = (
@@ -821,6 +937,74 @@ export function AppNavigator() {
     })();
   };
 
+  const handleConfirmReport = (reasonCode: ModerationReasonCode, description?: string) => {
+    if (!pendingReport || isSubmittingReport) return;
+    if (!authSession) {
+      setPendingReport(null);
+      setWave2Error('Sua sessão expirou. Entre novamente para registrar uma denúncia.');
+      return;
+    }
+
+    const session = authSession;
+    const target = pendingReport;
+    setIsSubmittingReport(true);
+
+    void (async () => {
+      try {
+        const report = await createModerationReport(session, {
+          reportedUserId: target.id,
+          conversationId: target.conversationId ?? null,
+          reasonCode,
+          description: description ?? null,
+          confirmedViaModal: true,
+          alsoBlock: true,
+        });
+        if (!isSessionCurrent(session)) return;
+
+        const blockedEntry: BlockedContactMobile = {
+          id: target.id,
+          fullName: target.fullName,
+          age: target.age,
+          city: target.city,
+          photoUrl: target.photoUrl,
+          blockedAt: formatIsoDateToBr(report.createdAt),
+          reason: `Denúncia registrada (${report.auditTicketCode})`,
+        };
+
+        setBlockedContacts((prev) =>
+          prev.some((b) => b.id === blockedEntry.id) ? prev : [blockedEntry, ...prev]
+        );
+        setConversations((prev) => prev.filter((c) => c.profileId !== target.id));
+        setRemoteDiscoveryProfiles((prev) => prev.filter((p) => p.id !== target.id));
+        if (
+          activeConversationIdRef.current &&
+          target.conversationId &&
+          activeConversationIdRef.current === target.conversationId
+        ) {
+          setActiveConversationId(null);
+        }
+        setPendingReport(null);
+        setWave2Error(null);
+        setSafetyFeedback(
+          `Denúncia registrada (protocolo ${report.auditTicketCode}). A conta de ${target.fullName} entrou em congelamento cautelar para auditoria e foi ocultada das suas conversas e do seu feed.`
+        );
+      } catch (error) {
+        if (!isSessionCurrent(session)) return;
+        setPendingReport(null);
+        setWave2Error(
+          getFriendlyApiError(
+            error,
+            'Não foi possível registrar sua denúncia agora. Tente novamente em instantes.'
+          )
+        );
+      } finally {
+        if (isSessionCurrent(session)) {
+          setIsSubmittingReport(false);
+        }
+      }
+    })();
+  };
+
   const handleUnblockContact = (profileId: string) => {
     if (!authSession) {
       setWave2Error('Sua sessão expirou. Entre novamente para desbloquear contatos.');
@@ -960,12 +1144,63 @@ export function AppNavigator() {
             </View>
           ) : null}
 
+          {safetyFeedback ? (
+            <View
+              accessibilityRole="alert"
+              style={[
+                styles.errorBanner,
+                {
+                  backgroundColor: palette.verifiedBg,
+                  borderBottomColor: palette.verifiedText,
+                },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.errorBannerText,
+                  { color: palette.verifiedText, fontSize: fs(14) },
+                ]}
+              >
+                {safetyFeedback}
+              </Text>
+              <TouchableOpacity
+                onPress={() => setSafetyFeedback(null)}
+                accessibilityRole="button"
+                accessibilityLabel="Fechar aviso de segurança"
+                style={[
+                  styles.errorDismissBtn,
+                  { borderColor: palette.verifiedText },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.errorDismissText,
+                    { color: palette.verifiedText, fontSize: fs(13) },
+                  ]}
+                >
+                  Fechar
+                </Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
+
           {activeConversation ? (
             <ChatThreadScreen
               conversation={activeConversation}
               onBackToList={() => setActiveConversationId(null)}
               onSendMessage={handleSendMessage}
               onBlockContact={handleBlockContact}
+              onReportContact={(conv, suggestedRiskLabel) =>
+                setPendingReport({
+                  id: conv.profileId,
+                  fullName: conv.fullName,
+                  age: conv.age,
+                  city: conv.city,
+                  photoUrl: conv.photoUrl,
+                  conversationId: conv.id,
+                  defaultReasonCode: mapRiskLabelToDefaultReason(suggestedRiskLabel),
+                })
+              }
             />
           ) : (
             <>
@@ -981,6 +1216,16 @@ export function AppNavigator() {
                     errorMessage={wave2Error}
                     onLikeProfile={handleLikeProfile}
                     onPassProfile={handlePassProfile}
+                    onReportProfile={(profile) =>
+                      setPendingReport({
+                        id: profile.id,
+                        fullName: profile.fullName,
+                        age: profile.age,
+                        city: profile.city,
+                        photoUrl: profile.photoUrl,
+                        defaultReasonCode: 'FAKE_PROFILE',
+                      })
+                    }
                     onRefreshProfiles={() => {
                       if (authSession) {
                         void reloadDiscovery(authSession);
@@ -1020,6 +1265,19 @@ export function AppNavigator() {
               />
             </>
           )}
+
+          <ReportContactModalRF12
+            visible={pendingReport !== null}
+            contactName={pendingReport?.fullName ?? ''}
+            defaultReasonCode={pendingReport?.defaultReasonCode ?? 'MONEY_OR_PIX_REQUEST'}
+            isSubmitting={isSubmittingReport}
+            onConfirm={handleConfirmReport}
+            onCancel={() => {
+              if (!isSubmittingReport) {
+                setPendingReport(null);
+              }
+            }}
+          />
         </View>
       )}
     </SafeAreaView>

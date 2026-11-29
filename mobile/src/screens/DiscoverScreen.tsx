@@ -21,6 +21,7 @@ import {
   MapPinIcon,
   MessageCircleIcon,
   RefreshIcon,
+  ShieldAlertIcon,
   ShieldCheckIcon,
 } from '../components/Icons';
 import { getHobbyLabelById } from '../services/discoveryService';
@@ -42,6 +43,7 @@ interface DiscoverScreenProps {
   errorMessage?: string | null;
   onLikeProfile: (profile: RankedDiscoveryProfile) => Promise<LikeActionResult>;
   onPassProfile: (profile: RankedDiscoveryProfile) => Promise<void>;
+  onReportProfile?: (profile: RankedDiscoveryProfile) => void;
   onRefreshProfiles: () => Promise<void> | void;
   onMutualConnection: (
     profile: RankedDiscoveryProfile,
@@ -65,6 +67,7 @@ export function DiscoverScreen({
   errorMessage = null,
   onLikeProfile,
   onPassProfile,
+  onReportProfile,
   onRefreshProfiles,
   onMutualConnection,
 }: DiscoverScreenProps) {
@@ -456,6 +459,18 @@ export function DiscoverScreen({
               accessibilityHint="Demonstra interesse neste perfil"
             />
           </View>
+
+          {onReportProfile ? (
+            <AccessibleButton
+              label="Denunciar perfil suspeito"
+              variant="outline"
+              disabled={isSubmitting}
+              onPress={() => onReportProfile(currentProfile)}
+              iconLeft={<ShieldAlertIcon size={20} color={palette.errorText} />}
+              style={styles.reportProfileBtn}
+              accessibilityHint="Abre a denúncia rápida com congelamento cautelar e bloqueio"
+            />
+          ) : null}
         </ScrollView>
       ) : (
         <View style={styles.emptyState}>
@@ -769,6 +784,9 @@ const styles = StyleSheet.create({
   },
   actionBtn: {
     flex: 1,
+  },
+  reportProfileBtn: {
+    width: '100%',
   },
   emptyState: {
     flex: 1,
