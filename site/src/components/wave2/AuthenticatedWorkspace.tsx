@@ -1225,6 +1225,16 @@ export function AuthenticatedWorkspace({
           onFilterCityChange={setFilterCity}
           onPass={handlePassCandidate}
           onConnect={handleConnectCandidate}
+          onRequestReport={(candidate: ScoredCandidate) =>
+            setPendingReport({
+              id: candidate.id,
+              fullName: candidate.fullName,
+              age: candidate.age,
+              city: candidate.city,
+              avatarUrl: candidate.avatarUrl,
+              defaultReasonCode: 'FAKE_PROFILE',
+            })
+          }
           onResetPassed={handleResetPassed}
           recentMatch={recentMatch}
           onOpenMatchChat={handleOpenMatchChat}

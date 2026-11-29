@@ -17,6 +17,7 @@ interface MatchAffinityFeedRF05Props {
   onFilterCityChange: (city: string) => void;
   onPass: (candidate: ScoredCandidate) => void;
   onConnect: (candidate: ScoredCandidate) => void;
+  onRequestReport?: (candidate: ScoredCandidate) => void;
   onResetPassed: () => void;
   recentMatch: ScoredCandidate | null;
   onOpenMatchChat: (contactId: string) => void;
@@ -42,6 +43,7 @@ export function MatchAffinityFeedRF05({
   onFilterCityChange,
   onPass,
   onConnect,
+  onRequestReport,
   onResetPassed,
   recentMatch,
   onOpenMatchChat,
@@ -271,6 +273,33 @@ export function MatchAffinityFeedRF05({
                 <span>Curtir</span>
               </button>
             </div>
+
+            {onRequestReport && (
+              <div className="deck-card__safety-footer">
+                <button
+                  type="button"
+                  className="deck-report-btn"
+                  onClick={() => onRequestReport(currentCandidate)}
+                >
+                  <svg
+                    viewBox="0 0 24 24"
+                    width="18"
+                    height="18"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                    <path d="M12 8v4" />
+                    <path d="M12 16h.01" />
+                  </svg>
+                  <span>Denunciar perfil suspeito</span>
+                </button>
+              </div>
+            )}
           </div>
         </article>
       ) : (
