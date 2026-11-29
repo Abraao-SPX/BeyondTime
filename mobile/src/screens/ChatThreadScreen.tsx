@@ -40,6 +40,7 @@ interface ChatThreadScreenProps {
   ) => Promise<boolean> | boolean | void;
   onBlockContact?: (profileId: string, fullName: string) => void;
   onReportContact?: (conversation: ChatConversation, suggestedRiskLabel?: string) => void;
+  onRequestIcebreakers?: (conversation: ChatConversation) => Promise<string[]>;
 }
 
 interface PendingPhotoSelection {
@@ -89,6 +90,7 @@ export function ChatThreadScreen({
   onSendMessage,
   onBlockContact,
   onReportContact,
+  onRequestIcebreakers,
 }: ChatThreadScreenProps) {
   const { palette, isDark, fs } = useTheme();
   const [draft, setDraft] = useState('');
@@ -97,6 +99,8 @@ export function ChatThreadScreen({
   const [showBlockModal, setShowBlockModal] = useState(false);
   const [blockSecondsLeft, setBlockSecondsLeft] = useState(BLOCK_CONFIRM_DELAY_SECONDS);
   const [dismissedAlertIds, setDismissedAlertIds] = useState<Record<string, boolean>>({});
+  const [icebreakers, setIcebreakers] = useState<string[]>([]);
+  const [isLoadingIcebreakers, setIsLoadingIcebreakers] = useState(false);
 
   // Gravação e reprodução real de voz (expo-av, toque único sem precisar segurar)
   const [isRecording, setIsRecording] = useState(false);
@@ -114,6 +118,31 @@ export function ChatThreadScreen({
   const handleSendAudioRef = useRef<() => Promise<void>>(async () => undefined);
 
   const firstName = conversation.fullName.split(' ')[0] || conversation.fullName;
+
+  async function handleRequestBeyondAssistant() {
+    if (isLoadingIcebreakers || !onRequestIcebreakers) return;
+    setIsLoadingIcebreakers(true);
+    try {
+      const suggestions = await onRequestIcebreakers(conversation);
+      if (suggestions.length > 0) {
+        setIcebreakers(suggestions.slice(0, 3));
+      } else {
+        setIcebreakers([
+          `Olá ${firstName}! Que alegria nos conectarmos por aqui em Sergipe!`,
+          `Oi ${firstName}! Você gosta de passear pela Orla de Atalaia?`,
+          `Olá ${firstName}! O que você mais gosta de fazer aos fins de semana?`,
+        ]);
+      }
+    } catch {
+      setIcebreakers([
+        `Olá ${firstName}! Que alegria nos conectarmos por aqui em Sergipe!`,
+        `Oi ${firstName}! Você gosta de passear pela Orla de Atalaia?`,
+        `Olá ${firstName}! O que você mais gosta de fazer aos fins de semana?`,
+      ]);
+    } finally {
+      setIsLoadingIcebreakers(false);
+    }
+  }
 
   useEffect(() => {
     return () => {
@@ -971,6 +1000,81 @@ export function ChatThreadScreen({
         </View>
       ) : null}
 
+      {/* RF-10: Assistente Quebra-Gelo BeyondAssistant (preenche o campo com 1 toque sem auto-enviar) */}
+      {!isRecording && onRequestIcebreakers ? (
+        <View
+          style={[
+            styles.icebreakerBar,
+            { backgroundColor: palette.surface, borderTopColor: palette.border },
+          ]}
+        >
+          <View style={styles.icebreakerTopRow}>
+            <TouchableOpacity
+              onPress={() => void handleRequestBeyondAssistant()}
+              disabled={isLoadingIcebreakers}
+              activeOpacity={0.82}
+              accessibilityRole="button"
+              accessibilityLabel="Sugira uma mensagem quebra-gelo"
+              style={[
+                styles.icebreakerTriggerBtn,
+                { backgroundColor: palette.primarySoft, borderColor: palette.primary },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.icebreakerTriggerText,
+                  { color: palette.primaryText, fontSize: fs(14) },
+                ]}
+              >
+                {isLoadingIcebreakers
+                  ? 'Gerando sugestões...'
+                  : 'Sugira uma mensagem quebra-gelo'}
+              </Text>
+            </TouchableOpacity>
+            {icebreakers.length > 0 ? (
+              <TouchableOpacity
+                onPress={() => setIcebreakers([])}
+                accessibilityRole="button"
+                accessibilityLabel="Ocultar sugestões quebra-gelo"
+                style={styles.icebreakerCloseBtn}
+              >
+                <Text style={{ color: palette.textSecondary, fontWeight: '600', fontSize: fs(13) }}>
+                  Fechar
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+
+          {icebreakers.length > 0 ? (
+            <View style={styles.icebreakerList}>
+              <Text style={{ color: palette.textSecondary, fontSize: fs(12) }}>
+                Toque para preencher abaixo (você revisa antes de enviar):
+              </Text>
+              {icebreakers.map((suggestion) => (
+                <TouchableOpacity
+                  key={suggestion}
+                  onPress={() => {
+                    setDraft(suggestion);
+                    setIcebreakers([]);
+                  }}
+                  activeOpacity={0.82}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Usar sugestão: ${suggestion}`}
+                  style={[
+                    styles.icebreakerChip,
+                    { backgroundColor: palette.background, borderColor: palette.borderStrong },
+                  ]}
+                >
+                  <Text style={{ color: palette.textPrimary, fontSize: fs(14), lineHeight: fs(20) }}>
+                    “{suggestion}”
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+
       {/* Rodapé: Gravação de voz (sem precisar segurar) OU Caixa ampla + [Foto] [Áudio] [Enviar →] */}
       {isRecording ? (
         <View
@@ -1586,5 +1690,46 @@ const styles = StyleSheet.create({
   modalConfirmBlockBtnText: {
     color: '#FFFFFF',
     fontWeight: '700',
+  },
+  icebreakerBar: {
+    borderTopWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    gap: 8,
+  },
+  icebreakerTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  icebreakerTriggerBtn: {
+    minHeight: TOUCH_TARGET_MIN,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    paddingHorizontal: 14,
+    justifyContent: 'center',
+    flex: 1,
+  },
+  icebreakerTriggerText: {
+    fontWeight: '700',
+  },
+  icebreakerCloseBtn: {
+    minHeight: TOUCH_TARGET_MIN,
+    minWidth: TOUCH_TARGET_MIN,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 8,
+  },
+  icebreakerList: {
+    gap: 6,
+  },
+  icebreakerChip: {
+    minHeight: TOUCH_TARGET_MIN,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    justifyContent: 'center',
   },
 });

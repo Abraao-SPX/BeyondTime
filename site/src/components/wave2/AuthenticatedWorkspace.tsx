@@ -25,6 +25,7 @@ import {
   markConversationReadRest,
   normalizeConnectionGoal,
   openOrCreateConversation,
+  requestIcebreakerSuggestions,
   sendEncryptedMessageRest,
   sendMatchInteraction,
   uploadEncryptedChatMedia,
@@ -1271,6 +1272,16 @@ export function AuthenticatedWorkspace({
             })
           }
           onGoToDiscover={() => setActiveTab('discover')}
+          onRequestIcebreakers={async (thread: ChatThread) => {
+            if (isPreviewMode) {
+              return [];
+            }
+            const res = await requestIcebreakerSuggestions(authSession, {
+              conversationId: thread.conversationId,
+              targetUserId: thread.contactId,
+            });
+            return res.suggestions ?? [];
+          }}
         />
       )}
 

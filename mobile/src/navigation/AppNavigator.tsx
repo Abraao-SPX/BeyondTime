@@ -63,6 +63,7 @@ import {
   markConversationReadRest,
   openOrCreateConversation,
   readLocalUriAsBytes,
+  requestIcebreakerSuggestions,
   sendEncryptedMessageRest,
   sendMatchInteraction,
   uploadEncryptedChatMedia,
@@ -1462,6 +1463,14 @@ export function AppNavigator() {
                   defaultReasonCode: mapRiskLabelToDefaultReason(suggestedRiskLabel),
                 })
               }
+              onRequestIcebreakers={async (conv) => {
+                if (!authSession) return [];
+                const res = await requestIcebreakerSuggestions(authSession, {
+                  conversationId: conv.id,
+                  targetUserId: conv.profileId,
+                });
+                return res.suggestions ?? [];
+              }}
             />
           ) : (
             <>

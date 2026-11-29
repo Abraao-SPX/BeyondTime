@@ -602,3 +602,37 @@ export async function createModerationReport(
     }),
   });
 }
+
+// ==========================================================================
+// Endpoint RF-10 (BeyondAssistant — Assistente Quebra-Gelo)
+// ==========================================================================
+
+export interface IcebreakerSuggestionDto {
+  text: string;
+  category: string;
+  wordCount: number;
+  safePlaceHint?: string | null;
+}
+
+export interface IcebreakerResponseDto {
+  suggestions: string[];
+  details: IcebreakerSuggestionDto[];
+  sharedHobbies: string[];
+  regionContext: string;
+  source: string;
+  providerModel: string;
+  latencyMs: number;
+}
+
+export async function requestIcebreakerSuggestions(
+  session: AuthSession,
+  payload: { conversationId?: string; targetUserId?: string }
+): Promise<IcebreakerResponseDto> {
+  return authedRequest<IcebreakerResponseDto>(session, '/api/v1/ai/icebreaker', {
+    method: 'POST',
+    body: JSON.stringify({
+      conversationId: payload.conversationId ?? null,
+      targetUserId: payload.targetUserId ?? null,
+    }),
+  });
+}
