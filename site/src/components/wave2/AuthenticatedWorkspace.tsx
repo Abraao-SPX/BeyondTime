@@ -60,6 +60,7 @@ import type {
 import { BlockContactModalRF08 } from './BlockContactModalRF08';
 import { BlockedContactsPanelRF08 } from './BlockedContactsPanelRF08';
 import { FacialVerificationQrModal } from './FacialVerificationQrModal';
+import { LgpdPrivacyPortalRF13 } from './LgpdPrivacyPortalRF13';
 import { MatchAffinityFeedRF05 } from './MatchAffinityFeedRF05';
 import { ReportContactModalRF12 } from './ReportContactModalRF12';
 import { SimplifiedChatRF07 } from './SimplifiedChatRF07';
@@ -1480,6 +1481,12 @@ export function AuthenticatedWorkspace({
                   onUnblock={handleUnblockContact}
                 />
               </div>
+
+              <LgpdPrivacyPortalRF13
+                authSession={authSession}
+                isPreviewMode={isPreviewMode}
+                onExportSuccess={(msg) => setSafetyFeedback(msg)}
+              />
 
               <footer className="editorial-profile__footer-links">
                 <button

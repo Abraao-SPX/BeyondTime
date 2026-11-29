@@ -53,6 +53,7 @@ import {
   fetchChatConversations,
   fetchConversationMessages,
   fetchDiscoveryProfiles,
+  fetchLgpdDataExport,
   formatIsoDateToBr,
   initMobileChatE2ee,
   mapBlockDtoToBlockedContact,
@@ -1520,6 +1521,10 @@ export function AppNavigator() {
                     blockedContacts={blockedContacts}
                     onUnblockContact={handleUnblockContact}
                     onRepeatFacialVerification={() => setRoute('facialVerification')}
+                    onExportLgpdData={async () => {
+                      if (!authSession) return null;
+                      return fetchLgpdDataExport(authSession);
+                    }}
                     onSignOut={() => {
                       void handleResetAndExit();
                     }}

@@ -66,6 +66,18 @@ public class LgpdDataRequest {
         return req;
     }
 
+    public static LgpdDataRequest createCompletedJsonExport(UUID userId, OffsetDateTime now) {
+        LgpdDataRequest req = new LgpdDataRequest();
+        req.userId = userId;
+        req.requestType = "EXPORT_DATA_JSON";
+        req.status = "COMPLETED";
+        req.confirmedViaDefensiveModal = true;
+        req.slaDeadlineAt = now.plusHours(48);
+        req.completedAt = now;
+        req.createdAt = now;
+        return req;
+    }
+
     public void markCompleted(OffsetDateTime now) {
         this.status = "COMPLETED";
         this.completedAt = now != null ? now : OffsetDateTime.now();
