@@ -11,6 +11,7 @@ import { TelaLogin } from './components/TelaLogin';
 import { AuthenticatedWorkspace } from './components/wave2/AuthenticatedWorkspace';
 import { FacialVerificationQrModal } from './components/wave2/FacialVerificationQrModal';
 import { MobileFacialHandoffPage } from './components/wave2/MobileFacialHandoffPage';
+import { MobileSocialAuthPage } from './components/MobileSocialAuthPage';
 import { useHighContrast } from './hooks/useHighContrast';
 import {
   ApiError,
@@ -43,6 +44,11 @@ const DELETE_COUNTDOWN_SECONDS = 5;
 export function isMobileFacialHandoffPath(pathname: string): boolean {
   const cleanPath = pathname.toLowerCase().replace(/\/+$/, '') || '/';
   return cleanPath === '/verificar-rosto' || cleanPath === '/verify-face';
+}
+
+export function isMobileSocialAuthPath(pathname: string): boolean {
+  const cleanPath = pathname.toLowerCase().replace(/\/+$/, '') || '/';
+  return cleanPath === '/mobile-auth';
 }
 
 export function parseLegalPageFromPath(pathname: string): LegalPageId | null {
@@ -98,6 +104,9 @@ const DEV_PREVIEW_PROFILE: ServerProfile = {
 export function App() {
   const [isMobileFacialHandoff] = useState<boolean>(() =>
     typeof window !== 'undefined' ? isMobileFacialHandoffPath(window.location.pathname) : false
+  );
+  const [isMobileSocialAuth] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? isMobileSocialAuthPath(window.location.pathname) : false
   );
   const [legalPage, setLegalPage] = useState<LegalPageId | null>(() =>
     typeof window !== 'undefined' ? parseLegalPageFromPath(window.location.pathname) : null
@@ -156,7 +165,9 @@ export function App() {
   const [deleteCountdown, setDeleteCountdown] = useState(DELETE_COUNTDOWN_SECONDS);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [isDeletingAccount, setIsDeletingAccount] = useState(false);
+  const [forcePasswordForDeletion, setForcePasswordForDeletion] = useState(false);
   const [accountDeletedNotice, setAccountDeletedNotice] = useState<string | null>(null);
+  const hasHandledInitialRedirectRef = useRef(false);
 
   useEffect(() => {
     return registerSessionLifecycleCallbacks({
@@ -177,11 +188,19 @@ export function App() {
     });
   }, []);
 
+  // WEB-13: Executa consumo de redirect do Firebase apenas na inicialização (nunca ao deslogar),
+  // mantendo idempotência sob React 18 <StrictMode> junto à memoização de consumeFirebaseRedirectResult().
   useEffect(() => {
-    if (authSession !== null) return;
+    if (isMobileSocialAuth || hasHandledInitialRedirectRef.current) return;
+    if (authSession !== null) {
+      hasHandledInitialRedirectRef.current = true;
+      return;
+    }
     let active = true;
     void consumeFirebaseRedirectResult().then((outcome) => {
-      if (!active || !outcome) return;
+      if (!active) return;
+      hasHandledInitialRedirectRef.current = true;
+      if (!outcome) return;
       setShowLanding(false);
       setActiveView(outcome.sourceView);
       setPendingSocialRedirect(outcome);
@@ -189,7 +208,8 @@ export function App() {
     return () => {
       active = false;
     };
-  }, [authSession]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isMobileSocialAuth]);
 
   useEffect(() => {
     function handlePopState() {
@@ -397,6 +417,7 @@ export function App() {
       setSocialDraft(null);
       setIsDeleteModalOpen(false);
       setDeletePassword('');
+      setForcePasswordForDeletion(false);
       setDeleteError(null);
       setContacts({ login: '', register: '', recover: '' });
       setActiveView('login');
@@ -422,6 +443,7 @@ export function App() {
   function handleOpenDeleteAccountModal() {
     setDeletePassword('');
     setDeleteError(null);
+    setForcePasswordForDeletion(false);
     setIsDeleteModalOpen(true);
   }
 
@@ -429,6 +451,7 @@ export function App() {
     if (isDeletingAccount) return;
     setIsDeleteModalOpen(false);
     setDeletePassword('');
+    setForcePasswordForDeletion(false);
     setDeleteError(null);
   }
 
@@ -437,12 +460,17 @@ export function App() {
     authSession?.authProvider === 'google' ||
     authSession?.authProvider === 'facebook';
 
+  // WEB-10: Contas com senha local (inclusive contas vinculadas a provedor social) exigem senha na exclusão RF-14.
+  const requiresPasswordForDeletion =
+    forcePasswordForDeletion ||
+    (typeof authSession?.hasPassword === 'boolean'
+      ? authSession.hasPassword
+      : !isSocialAccount);
+
   async function handleConfirmDeleteAccount() {
     if (!authSession || isDeletingAccount || deleteCountdown > 0) return;
 
-    // SEC-ALTA-07: Usuários de provedores sociais (Google/Facebook) não possuem senha local.
-    // Exigência de senha aplica-se estritamente a contas cadastradas com e-mail/senha.
-    if (!isSocialAccount && deletePassword.trim().length === 0) {
+    if (requiresPasswordForDeletion && deletePassword.trim().length === 0) {
       setDeleteError('Por segurança, digite sua senha atual para confirmar a exclusão definitiva.');
       return;
     }
@@ -452,10 +480,11 @@ export function App() {
     try {
       await deleteAccountDefinitively(
         authSession,
-        isSocialAccount ? undefined : deletePassword
+        requiresPasswordForDeletion ? deletePassword : undefined
       );
       setIsDeleteModalOpen(false);
       setDeletePassword('');
+      setForcePasswordForDeletion(false);
       setAuthSession(null);
       setServerProfile(null);
       setIsProfileMissing(false);
@@ -467,7 +496,13 @@ export function App() {
       setActiveView('login');
     } catch (err) {
       if (err instanceof ApiError) {
-        if (err.status === 401 && err.code !== 'INVALID_PASSWORD_FOR_DELETION') {
+        if (err.code === 'INVALID_PASSWORD_FOR_DELETION') {
+          setForcePasswordForDeletion(true);
+          setDeleteError(
+            err.message ||
+              'Esta conta possui uma senha cadastrada. Digite sua senha atual abaixo para confirmar a exclusão definitiva.'
+          );
+        } else if (err.status === 401) {
           clearAuthSession();
           clearUserProfile();
           setAuthSession(null);
@@ -475,8 +510,11 @@ export function App() {
           setIsProfileMissing(false);
           setIsDeleteModalOpen(false);
           setDeletePassword('');
+          setForcePasswordForDeletion(false);
+          setDeleteError(err.message);
+        } else {
+          setDeleteError(err.message);
         }
-        setDeleteError(err.message);
       } else {
         setDeleteError('Não foi possível excluir a conta agora. Verifique sua conexão e tente novamente.');
       }
@@ -524,6 +562,10 @@ export function App() {
 
   if (isMobileFacialHandoff) {
     return <MobileFacialHandoffPage />;
+  }
+
+  if (isMobileSocialAuth) {
+    return <MobileSocialAuthPage />;
   }
 
   // Roteamento nativo para páginas legais LGPD, Meta e Termos
@@ -770,8 +812,8 @@ export function App() {
                       Ao confirmar, seu perfil, fotos, hobbies, sessões e dados pessoais serão removidos e anonimizados do banco de dados do BeyondTime. Esta ação não pode ser desfeita.
                     </p>
 
-                    {/* SEC-ALTA-07: Contas sociais (Google/Facebook) não possuem senha local */}
-                    {isSocialAccount ? (
+                    {/* SEC-ALTA-07 / WEB-10: Contas exclusivamente sociais não exigem senha; contas com senha local (ou vinculadas) exigem confirmação */}
+                    {!requiresPasswordForDeletion ? (
                       <div className="callout-amber" role="note" style={{ marginTop: '16px', marginBottom: '8px' }}>
                         <p style={{ margin: 0, fontSize: '15px', lineHeight: 1.5 }}>
                           <strong>Conta conectada via {authSession.authProvider === 'google' ? 'Google' : authSession.authProvider === 'facebook' ? 'Facebook' : 'conta social'}:</strong>{' '}

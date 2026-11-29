@@ -43,6 +43,8 @@ export type FirebaseRedirectOutcome =
 const REDIRECT_CONTEXT_STORAGE_KEY = 'beyondtime.firebase.socialRedirectContext';
 const REDIRECT_CONTEXT_MAX_AGE_MS = 10 * 60 * 1000;
 
+let inFlightRedirectOutcome: Promise<FirebaseRedirectOutcome | null> | null = null;
+
 export function isMobileBrowser(): boolean {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') {
     return false;
@@ -57,6 +59,7 @@ export function isMobileBrowser(): boolean {
 }
 
 function savePendingRedirectContext(context: PendingSocialRedirectContext): void {
+  inFlightRedirectOutcome = null;
   try {
     window.sessionStorage.setItem(REDIRECT_CONTEXT_STORAGE_KEY, JSON.stringify(context));
   } catch {
@@ -147,32 +150,52 @@ function createSocialProvider(
   provider.addScope('public_profile');
   provider.setCustomParameters({
     display: mode === 'redirect' ? 'page' : 'popup',
+    auth_type: 'rerequest',
   });
   return provider;
 }
 
 function mapFirebaseAuthError(error: unknown, providerName: 'Google' | 'Facebook'): string {
   const err = error as { code?: string; message?: string } | undefined;
-  if (err?.code === 'auth/popup-closed-by-user') {
-    return 'A janela de login social foi fechada antes de concluir a autenticação.';
+  switch (err?.code) {
+    case 'auth/popup-closed-by-user':
+      return 'A janela de login social foi fechada antes de concluir a autenticação. Tente novamente.';
+    case 'auth/cancelled-popup-request':
+      return 'Uma janela de login já estava aberta. Aguarde um instante e tente novamente.';
+    case 'auth/popup-blocked':
+      return 'A janela pop-up foi bloqueada pelo navegador. Permita pop-ups para entrar ou tente novamente.';
+    case 'auth/user-cancelled':
+      return `Você cancelou o acesso com ${providerName} antes de finalizar.`;
+    case 'auth/redirect-cancelled-by-user':
+      return `O login com ${providerName} foi cancelado antes de ser concluído.`;
+    case 'auth/redirect-operation-pending':
+      return 'Já existe uma tentativa de login em andamento. Aguarde alguns segundos e tente novamente.';
+    case 'auth/web-storage-unsupported':
+      return 'Seu navegador bloqueou o armazenamento temporário necessário para o login social. Ative os cookies ou entre usando seu e-mail e senha.';
+    case 'auth/operation-not-allowed':
+      return providerName === 'Facebook'
+        ? 'O login com Facebook não está habilitado no momento. Você pode entrar com Google ou usar seu e-mail e senha.'
+        : `O login com ${providerName} não está habilitado no momento. Você pode entrar usando seu e-mail e senha.`;
+    case 'auth/internal-error':
+      return `Ocorreu uma instabilidade temporária ao conectar com ${providerName}. Aguarde alguns instantes e tente novamente.`;
+    case 'auth/account-exists-with-different-credential':
+      return 'Já existe uma conta cadastrada com este e-mail usando outro método de acesso (como Google, Facebook ou e-mail e senha). Entre usando o mesmo método que você cadastrou originalmente.';
+    case 'auth/unauthorized-domain':
+      return `O domínio atual não está autorizado para login com ${providerName}. Entre com e-mail e senha ou tente em bytime.me.`;
+    case 'auth/network-request-failed':
+      return 'Sem conexão estável para falar com o provedor de login. Verifique sua internet e tente novamente.';
+    case 'auth/too-many-requests':
+      return 'Muitas tentativas seguidas. Aguarde alguns minutos e tente novamente.';
+    case 'auth/user-disabled':
+      return 'Esta conta foi desativada. Entre em contato com o suporte do BeyondTime.';
+    default: {
+      const message = error instanceof Error ? error.message : err?.message;
+      if (message && !/Firebase:|auth\//i.test(message)) {
+        return message;
+      }
+      return `Não foi possível entrar com ${providerName} agora. Tente novamente ou use seu e-mail e senha.`;
+    }
   }
-  if (err?.code === 'auth/cancelled-popup-request') {
-    return 'Operação de login cancelada.';
-  }
-  if (err?.code === 'auth/popup-blocked') {
-    return 'A janela pop-up foi bloqueada pelo navegador. Permita pop-ups para entrar.';
-  }
-  if (err?.code === 'auth/account-exists-with-different-credential') {
-    return 'Já existe uma conta cadastrada com este e-mail através de outro método de acesso.';
-  }
-  if (err?.code === 'auth/unauthorized-domain') {
-    return `O domínio atual não está autorizado para login com ${providerName}. Entre com e-mail e senha ou tente em bytime.me.`;
-  }
-  if (err?.code === 'auth/network-request-failed') {
-    return 'Sem conexão estável para falar com o provedor de login. Verifique sua internet e tente novamente.';
-  }
-  const message = error instanceof Error ? error.message : err?.message;
-  return message || `Não foi possível entrar com ${providerName} agora. Tente novamente.`;
 }
 
 async function buildResultFromCredential(
@@ -208,8 +231,13 @@ export async function authenticateWithFirebaseSocial(
       startedAt: Date.now(),
     });
     const redirectProvider = createSocialProvider(providerName, 'redirect');
-    await signInWithRedirect(auth, redirectProvider);
-    return null;
+    try {
+      await signInWithRedirect(auth, redirectProvider);
+      return null;
+    } catch (error: unknown) {
+      clearPendingRedirectContext();
+      throw new Error(mapFirebaseAuthError(error, providerName));
+    }
   }
 
   const popupProvider = createSocialProvider(providerName, 'popup');
@@ -228,8 +256,13 @@ export async function authenticateWithFirebaseSocial(
         startedAt: Date.now(),
       });
       const redirectProvider = createSocialProvider(providerName, 'redirect');
-      await signInWithRedirect(auth, redirectProvider);
-      return null;
+      try {
+        await signInWithRedirect(auth, redirectProvider);
+        return null;
+      } catch (redirectError: unknown) {
+        clearPendingRedirectContext();
+        throw new Error(mapFirebaseAuthError(redirectError, providerName));
+      }
     }
     throw new Error(mapFirebaseAuthError(error, providerName));
   }
@@ -245,17 +278,14 @@ export async function authenticateWithFirebasePopup(
   return result;
 }
 
-/**
- * Verifica ao carregar a página se o usuário retornou de um `signInWithRedirect` (mobile/fallback).
- */
-export async function consumeFirebaseRedirectResult(): Promise<FirebaseRedirectOutcome | null> {
+async function executeConsumeFirebaseRedirectResult(): Promise<FirebaseRedirectOutcome | null> {
   const pendingContext = peekPendingSocialRedirectContext();
   if (!isFirebaseConfigured()) {
     clearPendingRedirectContext();
     return null;
   }
 
-  // Só consulta getRedirectResult se houver contexto pendente ou retorno OAuth na URL
+  // Só consulta getRedirectResult se houver contexto pendente
   if (!pendingContext) {
     return null;
   }
@@ -301,12 +331,27 @@ export async function consumeFirebaseRedirectResult(): Promise<FirebaseRedirectO
   }
 }
 
+/**
+ * Verifica ao carregar a página se o usuário retornou de um `signInWithRedirect` (mobile/fallback).
+ * Memoiza a promise em execução para idempotência sob React 18 <StrictMode> (WEB-13).
+ */
+export function consumeFirebaseRedirectResult(): Promise<FirebaseRedirectOutcome | null> {
+  if (!inFlightRedirectOutcome) {
+    inFlightRedirectOutcome = executeConsumeFirebaseRedirectResult();
+  }
+  return inFlightRedirectOutcome;
+}
+
 export async function getFreshFirebaseIdToken(fallbackToken: string): Promise<string> {
   try {
-    if (getApps().length === 0) {
+    if (!isFirebaseConfigured()) {
       return fallbackToken;
     }
-    const currentUser = getAuth(getApp()).currentUser;
+    const auth = getFirebaseAuth();
+    if (typeof auth.authStateReady === 'function') {
+      await auth.authStateReady();
+    }
+    const currentUser = auth.currentUser;
     if (!currentUser) {
       return fallbackToken;
     }
@@ -323,5 +368,57 @@ export async function signOutFirebaseSilently(): Promise<void> {
     }
   } catch {
     // Ignora falhas ao limpar sessão auxiliar do Firebase
+  }
+}
+
+export async function startMobileBridgeRedirect(
+  providerName: 'Google' | 'Facebook'
+): Promise<void> {
+  const auth = getFirebaseAuth();
+  const redirectProvider = createSocialProvider(providerName, 'redirect');
+  try {
+    await signInWithRedirect(auth, redirectProvider);
+  } catch (error: unknown) {
+    throw new Error(mapFirebaseAuthError(error, providerName));
+  }
+}
+
+export async function authenticateMobileBridgeWithPopup(
+  providerName: 'Google' | 'Facebook'
+): Promise<FirebaseSocialAuthResult> {
+  const auth = getFirebaseAuth();
+  const popupProvider = createSocialProvider(providerName, 'popup');
+  try {
+    const userCredential = await signInWithPopup(auth, popupProvider);
+    const inferredProvider: 'Google' | 'Facebook' =
+      userCredential.providerId === 'facebook.com'
+        ? 'Facebook'
+        : userCredential.providerId === 'google.com'
+          ? 'Google'
+          : providerName;
+    return await buildResultFromCredential(userCredential, inferredProvider);
+  } catch (error: unknown) {
+    throw new Error(mapFirebaseAuthError(error, providerName));
+  }
+}
+
+export async function consumeMobileBridgeRedirectResult(
+  expectedProvider: 'Google' | 'Facebook'
+): Promise<FirebaseSocialAuthResult | null> {
+  const auth = getFirebaseAuth();
+  try {
+    const userCredential = await getRedirectResult(auth);
+    if (!userCredential) {
+      return null;
+    }
+    const inferredProvider: 'Google' | 'Facebook' =
+      userCredential.providerId === 'facebook.com'
+        ? 'Facebook'
+        : userCredential.providerId === 'google.com'
+          ? 'Google'
+          : expectedProvider;
+    return await buildResultFromCredential(userCredential, inferredProvider);
+  } catch (error: unknown) {
+    throw new Error(mapFirebaseAuthError(error, expectedProvider));
   }
 }

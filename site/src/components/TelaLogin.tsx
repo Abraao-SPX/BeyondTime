@@ -30,6 +30,40 @@ function fromIsoBirthDateToBr(isoDate: string): string {
   return `${day}/${month}/${year}`;
 }
 
+function mapSocialBackendError(err: ApiError, provider?: SocialProvider | null): string {
+  const providerLabel = provider || 'conta social';
+  switch (err.code) {
+    case 'LOCAL_ACCOUNT_EXISTS_LINK_REQUIRED':
+      return 'Já existe uma conta cadastrada com este e-mail e senha. Entre primeiro usando seu e-mail e senha acima para acessar sua conta com segurança.';
+    case 'ACCOUNT_EXISTS_WITH_DIFFERENT_PROVIDER':
+      return 'Já existe uma conta cadastrada com este e-mail usando outro método de login (como Google ou Facebook). Tente entrar com o mesmo botão que você usou da primeira vez.';
+    case 'SOCIAL_EMAIL_REQUIRED':
+      return `Não foi possível obter o e-mail da sua conta ${providerLabel}. Libere a permissão de e-mail ao tentar novamente ou entre usando seu e-mail e senha.`;
+    case 'SOCIAL_AUTH_NOT_CONFIGURED':
+      return 'O acesso com conta social está temporariamente indisponível no servidor. Você pode entrar normalmente usando seu e-mail e senha.';
+    case 'INVALID_FIREBASE_TOKEN':
+      return `Sua conexão temporária com ${providerLabel} expirou. Toque novamente no botão de acesso social para entrar.`;
+    default:
+      return err.message;
+  }
+}
+
+function isBirthDateRelatedError(err: ApiError): boolean {
+  const code = (err.code || '').toUpperCase();
+  if (
+    code === 'BIRTH_DATE_REQUIRED_FOR_NEW_OAUTH_ACCOUNT' ||
+    code === 'UNDERAGE_NOT_ALLOWED' ||
+    code === 'UNDERAGE_USER' ||
+    code === 'MINIMUM_AGE_NOT_MET' ||
+    code === 'INVALID_BIRTH_DATE' ||
+    code.includes('BIRTH_DATE') ||
+    code.includes('AGE')
+  ) {
+    return true;
+  }
+  return Boolean(err.fieldErrors && 'birthDate' in err.fieldErrors);
+}
+
 interface TelaLoginProps {
   contact: string;
   onContactChange: (value: string) => void;
@@ -69,6 +103,19 @@ export function TelaLogin({
 
   useEffect(() => {
     headingRef.current?.focus();
+  }, []);
+
+  // WEB-12: Destrava botões quando o usuário retorna pelo botão Voltar do navegador mobile (bfcache)
+  useEffect(() => {
+    function handlePageShow(event: PageTransitionEvent) {
+      if (event.persisted) {
+        setIsSocialSubmitting(false);
+        setIsSubmitting(false);
+        setFeedbackMessage(null);
+      }
+    }
+    window.addEventListener('pageshow', handlePageShow);
+    return () => window.removeEventListener('pageshow', handlePageShow);
   }, []);
 
   const isLockCountdownActive = lockCountdownSeconds > 0;
@@ -118,11 +165,14 @@ export function TelaLogin({
           setSocialModalError(null);
           setIsBirthDateModalOpen(true);
           setFeedbackMessage(null);
-        } else if (apiErr instanceof ApiError) {
-          setErrorMessage(apiErr.message);
-          setFeedbackMessage(null);
         } else {
-          setErrorMessage(`Não foi possível autenticar com ${provider}. Tente novamente.`);
+          // WEB-09: Limpa sessão auxiliar do Firebase em qualquer erro diferente de BIRTH_DATE_REQUIRED
+          await signOutFirebaseSilently();
+          if (apiErr instanceof ApiError) {
+            setErrorMessage(mapSocialBackendError(apiErr, provider));
+          } else {
+            setErrorMessage(`Não foi possível autenticar com ${provider}. Tente novamente.`);
+          }
           setFeedbackMessage(null);
         }
       }
@@ -195,7 +245,21 @@ export function TelaLogin({
       onAuthSuccess(session, draft);
     } catch (err) {
       if (err instanceof ApiError) {
-        setSocialModalError(err.message);
+        if (isBirthDateRelatedError(err)) {
+          setSocialModalError(err.message);
+        } else {
+          // WEB-11: Fecha modal de data de nascimento em erros não ligados à data e exibe orientação clara na tela principal
+          await signOutFirebaseSilently();
+          const friendlyMessage = mapSocialBackendError(err, socialProviderName);
+          setIsBirthDateModalOpen(false);
+          setSocialPendingToken(null);
+          setSocialProviderName(null);
+          setSocialPendingFullName(undefined);
+          setSocialPendingPhotoUrl(undefined);
+          setSocialModalError(null);
+          setFeedbackMessage(null);
+          setErrorMessage(friendlyMessage);
+        }
       } else {
         setSocialModalError('Não foi possível validar sua data de nascimento. Tente novamente.');
       }

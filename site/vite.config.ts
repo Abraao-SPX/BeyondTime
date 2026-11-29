@@ -16,6 +16,14 @@ export default defineConfig({
         ws: true,
         changeOrigin: true,
       },
+      '/__/auth': {
+        target: 'https://beyindtime.firebaseapp.com',
+        changeOrigin: true,
+      },
+      '/__/firebase': {
+        target: 'https://beyindtime.firebaseapp.com',
+        changeOrigin: true,
+      },
     },
   },
 });
