@@ -1,14 +1,16 @@
 {
   "expo": {
     "name": "BeyondTime",
-    "slug": "beyondtime",
-    "version": "1.0.0",
+    "slug": "abraao",
+    "owner": "abraao23436s-team",
+    "scheme": "beyondtime",
+    "version": "1.1.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "splash": {
       "image": "./assets/splash-icon.png",
       "resizeMode": "contain",
-      "backgroundColor": "#000000"
+      "backgroundColor": "#FFFFFF"
     },
     "ios": {
       "supportsTablet": true,
@@ -23,7 +25,7 @@
       "adaptiveIcon": {
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
-        "backgroundColor": "#000000"
+        "backgroundColor": "#FFFFFF"
       },
       "permissions": [
         "android.permission.CAMERA",
@@ -31,7 +33,8 @@
         "android.permission.READ_MEDIA_IMAGES",
         "android.permission.READ_EXTERNAL_STORAGE"
       ],
-      "package": "br.com.beyondtime"
+      "package": "br.com.beyondtime",
+      "versionCode": 2
     },
     "plugins": [
       [
@@ -69,8 +72,17 @@
     ],
     "extra": {
       "eas": {
-        "projectId": "6f1e91f8-6be6-4b86-b9df-fd777e05d293"
+        "projectId": "0ac2c549-da78-40f8-8c69-c450820db31d"
       }
+    },
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/0ac2c549-da78-40f8-8c69-c450820db31d",
+      "enabled": true,
+      "checkAutomatically": "ON_LOAD",
+      "fallbackToCacheTimeout": 0
     }
   }
 }
