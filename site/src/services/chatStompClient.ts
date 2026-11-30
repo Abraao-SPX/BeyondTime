@@ -33,6 +33,7 @@ export function createChatStompConnection(
   let isConnected = false;
   let hasConnectedOnce = false;
   let reconnectAttempts = 0;
+  let errorCountedInCycle = false;
   let manuallyDisconnected = false;
   const subscriptions: Array<{ unsubscribe: () => void }> = [];
 
@@ -54,6 +55,7 @@ export function createChatStompConnection(
     },
     beforeConnect: () => {
       // Injeta sempre o JWT mais recente (inclusive após auto-refresh 401 — AUD-024)
+      errorCountedInCycle = false;
       client.connectHeaders = {
         Authorization: `Bearer ${session.accessToken}`,
       };
@@ -66,6 +68,7 @@ export function createChatStompConnection(
       hasConnectedOnce = true;
       isConnected = true;
       reconnectAttempts = 0;
+      errorCountedInCycle = false;
       client.reconnectDelay = 5000;
       callbacks.onConnectionChange?.(true);
 
@@ -113,10 +116,16 @@ export function createChatStompConnection(
       isConnected = false;
       callbacks.onConnectionChange?.(false);
       if (manuallyDisconnected) return;
-      reconnectAttempts += 1;
+      if (!errorCountedInCycle) {
+        reconnectAttempts += 1;
+        errorCountedInCycle = true;
+      }
       if (reconnectAttempts >= MAX_STOMP_RECONNECT_ATTEMPTS) {
         client.reconnectDelay = 0;
         void client.deactivate();
+        callbacks.onError?.(
+          'A conexão com o chat foi interrompida após várias tentativas. Recarregue a página ou entre novamente.'
+        );
       } else {
         client.reconnectDelay = Math.min(30000, 5000 * Math.pow(2, reconnectAttempts - 1));
       }
@@ -124,7 +133,10 @@ export function createChatStompConnection(
     onStompError: () => {
       isConnected = false;
       callbacks.onConnectionChange?.(false);
-      reconnectAttempts += 1;
+      if (!errorCountedInCycle) {
+        reconnectAttempts += 1;
+        errorCountedInCycle = true;
+      }
       if (reconnectAttempts >= MAX_STOMP_RECONNECT_ATTEMPTS) {
         client.reconnectDelay = 0;
         void client.deactivate();

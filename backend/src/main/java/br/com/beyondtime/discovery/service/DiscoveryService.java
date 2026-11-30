@@ -34,12 +34,16 @@ import br.com.beyondtime.profile.service.AvatarService;
 import br.com.beyondtime.shared.exception.BusinessException;
 import br.com.beyondtime.shared.exception.ResourceNotFoundException;
 import br.com.beyondtime.shared.util.AgeValidator;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -86,6 +90,7 @@ public class DiscoveryService {
     private final ConversationRepository conversationRepository;
     private final AvatarService avatarService;
     private final JdbcTemplate jdbcTemplate;
+    private final TransactionTemplate requiresNewTx;
     private volatile Boolean postgreSqlCached;
 
     public DiscoveryService(
@@ -105,6 +110,46 @@ public class DiscoveryService {
             ConversationRepository conversationRepository,
             AvatarService avatarService,
             JdbcTemplate jdbcTemplate) {
+        this(
+                profileRepository,
+                userRepository,
+                profileHobbyRepository,
+                userHobbyRepository,
+                hobbyRepository,
+                profileIntentRepository,
+                connectionIntentRepository,
+                profilePhotoRepository,
+                cityRepository,
+                neighborhoodRepository,
+                blockRepository,
+                interactionRepository,
+                matchRepository,
+                conversationRepository,
+                avatarService,
+                jdbcTemplate,
+                null
+        );
+    }
+
+    @Autowired
+    public DiscoveryService(
+            ProfileRepository profileRepository,
+            UserRepository userRepository,
+            ProfileHobbyRepository profileHobbyRepository,
+            UserHobbyRepository userHobbyRepository,
+            HobbyRepository hobbyRepository,
+            ProfileIntentRepository profileIntentRepository,
+            ConnectionIntentRepository connectionIntentRepository,
+            ProfilePhotoRepository profilePhotoRepository,
+            CityRepository cityRepository,
+            NeighborhoodRepository neighborhoodRepository,
+            ChatUserBlockRepository blockRepository,
+            ProfileInteractionRepository interactionRepository,
+            ChatMatchRepository matchRepository,
+            ConversationRepository conversationRepository,
+            AvatarService avatarService,
+            JdbcTemplate jdbcTemplate,
+            PlatformTransactionManager transactionManager) {
         this.profileRepository = profileRepository;
         this.userRepository = userRepository;
         this.profileHobbyRepository = profileHobbyRepository;
@@ -121,6 +166,13 @@ public class DiscoveryService {
         this.conversationRepository = conversationRepository;
         this.avatarService = avatarService;
         this.jdbcTemplate = jdbcTemplate;
+        if (transactionManager != null) {
+            TransactionTemplate tpl = new TransactionTemplate(transactionManager);
+            tpl.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            this.requiresNewTx = tpl;
+        } else {
+            this.requiresNewTx = null;
+        }
     }
 
     @Transactional(readOnly = true)
@@ -313,6 +365,14 @@ public class DiscoveryService {
                 })
                 .orElseGet(() -> {
                     try {
+                        if (requiresNewTx != null) {
+                            ChatMatch created = requiresNewTx.execute(
+                                    status -> matchRepository.saveAndFlush(new ChatMatch(userA, userB, affinityDecimal, commonCount))
+                            );
+                            if (created != null) {
+                                return created;
+                            }
+                        }
                         return matchRepository.saveAndFlush(new ChatMatch(userA, userB, affinityDecimal, commonCount));
                     } catch (DataIntegrityViolationException ex) {
                         return matchRepository.findByPair(userA, userB).orElseThrow(() -> ex);
@@ -331,6 +391,14 @@ public class DiscoveryService {
                 })
                 .orElseGet(() -> {
                     try {
+                        if (requiresNewTx != null) {
+                            Conversation created = requiresNewTx.execute(
+                                    status -> conversationRepository.saveAndFlush(new Conversation(matchId))
+                            );
+                            if (created != null) {
+                                return created;
+                            }
+                        }
                         return conversationRepository.saveAndFlush(new Conversation(matchId));
                     } catch (DataIntegrityViolationException ex) {
                         return conversationRepository.findByMatchId(matchId).orElseThrow(() -> ex);

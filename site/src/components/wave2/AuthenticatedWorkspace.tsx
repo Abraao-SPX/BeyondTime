@@ -34,6 +34,7 @@ import {
   type EncryptedMessageDto,
 } from '../../services/wave2ApiClient';
 import {
+  dataUrlToBytes,
   decryptMediaBytes,
   decryptMessageText,
   encryptMediaBytes,
@@ -174,20 +175,26 @@ export function AuthenticatedWorkspace({
   const activeTabRef = useRef<WorkspaceTabId>(activeTab);
   const activeThreadIdRef = useRef<string | null>(activeThreadId);
   const serverThreadsRef = useRef<ChatThread[]>(serverThreads);
+  const authSessionRef = useRef<AuthSession>(authSession);
 
   activeTabRef.current = activeTab;
   activeThreadIdRef.current = activeThreadId;
   serverThreadsRef.current = serverThreads;
+  authSessionRef.current = authSession;
+
+  const revokeAllCreatedObjectUrls = useCallback(() => {
+    const urls = createdObjectUrlsRef.current;
+    for (const url of urls) {
+      URL.revokeObjectURL(url);
+    }
+    urls.clear();
+  }, []);
 
   useEffect(() => {
-    const urls = createdObjectUrlsRef.current;
     return () => {
-      for (const url of urls) {
-        URL.revokeObjectURL(url);
-      }
-      urls.clear();
+      revokeAllCreatedObjectUrls();
     };
-  }, []);
+  }, [revokeAllCreatedObjectUrls]);
 
   const hydrateRemoteMessage = useCallback(
     async (
@@ -499,6 +506,7 @@ export function AuthenticatedWorkspace({
         },
         onReconnect: () => {
           if (cancelled) return;
+          revokeAllCreatedObjectUrls();
           loadedHistoryIdsRef.current.clear();
           void reloadRemoteConversations();
         },
@@ -513,26 +521,29 @@ export function AuthenticatedWorkspace({
       stompRef.current?.disconnect();
       stompRef.current = null;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     analyzeIncomingMessageAsync,
-    authSession,
+    authSession.userId,
     hydrateRemoteMessage,
     isPreviewMode,
     mapConversationDtoToThread,
     reloadRemoteConversations,
+    revokeAllCreatedObjectUrls,
   ]);
 
   const handleRetryChatKey = useCallback(async () => {
     if (isPreviewMode || isRetryingChatKey) return;
     setIsRetryingChatKey(true);
     try {
-      const keyPair = await ensureUserChatKeyPair(authSession);
+      const keyPair = await ensureUserChatKeyPair(authSessionRef.current);
       myKeyPairRef.current = keyPair;
       if (keyPair) {
         setChatKeyUnavailable(false);
         if (keyPair.warningMessage) {
           setSafetyFeedback(keyPair.warningMessage);
         }
+        revokeAllCreatedObjectUrls();
         loadedHistoryIdsRef.current.clear();
         setServerThreads((prev) => prev.map((t) => ({ ...t, messages: [] })));
         await reloadRemoteConversations();
@@ -542,7 +553,7 @@ export function AuthenticatedWorkspace({
     } finally {
       setIsRetryingChatKey(false);
     }
-  }, [authSession, isPreviewMode, isRetryingChatKey, reloadRemoteConversations]);
+  }, [isPreviewMode, isRetryingChatKey, reloadRemoteConversations, revokeAllCreatedObjectUrls]);
 
   // Recarrega descoberta somente quando usuário muda filtros de cidade ou objetivo (seguro em React StrictMode)
   useEffect(() => {
@@ -599,32 +610,38 @@ export function AuthenticatedWorkspace({
     [visibleThreads]
   );
 
+  const activeDisplayedThread = useMemo(
+    () => visibleThreads.find((t) => t.contactId === activeThreadId) ?? visibleThreads[0] ?? null,
+    [activeThreadId, visibleThreads]
+  );
+  const activeDisplayedConvId = activeDisplayedThread?.conversationId ?? null;
+  const activeDisplayedPeerKey = activeDisplayedThread?.contactPublicKeyJwk ?? null;
+
   // Carrega histórico real de mensagens quando uma conversa é aberta na aba Conversas
   useEffect(() => {
-    if (isPreviewMode || activeTab !== 'chat') return;
-    const displayedThread =
-      visibleThreads.find((t) => t.contactId === activeThreadId) ?? visibleThreads[0] ?? null;
-    if (!displayedThread?.conversationId) return;
+    if (isPreviewMode || activeTab !== 'chat' || !activeDisplayedConvId) return;
 
-    const convId = displayedThread.conversationId;
+    const convId = activeDisplayedConvId;
     if (loadedHistoryIdsRef.current.has(convId)) return;
     loadedHistoryIdsRef.current.add(convId);
 
     let cancelled = false;
+    let completed = false;
     void (async () => {
       try {
-        const dtos = await fetchConversationMessages(authSession, convId, 100);
+        const dtos = await fetchConversationMessages(authSessionRef.current, convId, 100);
         if (cancelled) {
           loadedHistoryIdsRef.current.delete(convId);
           return;
         }
         const decrypted: ChatMessage[] = await Promise.all(
-          dtos.map((m) => hydrateRemoteMessage(m, displayedThread.contactPublicKeyJwk))
+          dtos.map((m) => hydrateRemoteMessage(m, activeDisplayedPeerKey))
         );
         if (cancelled) {
           loadedHistoryIdsRef.current.delete(convId);
           return;
         }
+        completed = true;
         setServerThreads((prev) =>
           prev.map((t) => {
             if (t.conversationId !== convId) return t;
@@ -659,15 +676,18 @@ export function AuthenticatedWorkspace({
 
     return () => {
       cancelled = true;
+      if (!completed) {
+        loadedHistoryIdsRef.current.delete(convId);
+      }
     };
   }, [
+    activeDisplayedConvId,
+    activeDisplayedPeerKey,
     activeTab,
-    activeThreadId,
     analyzeIncomingMessageAsync,
-    authSession,
+    authSession.userId,
     hydrateRemoteMessage,
     isPreviewMode,
-    visibleThreads,
   ]);
 
   // Zera automaticamente o contador de não lidas da conversa aberta no painel direito
@@ -874,8 +894,7 @@ export function AuthenticatedWorkspace({
       if (mediaDataUrl) {
         const isAudio = Boolean(richPayload?.audioUrl && !richPayload?.imageUrl);
         messageType = isAudio ? 'AUDIO' : 'IMAGE';
-        const res = await fetch(mediaDataUrl);
-        const rawBytes = new Uint8Array(await res.arrayBuffer());
+        const rawBytes = dataUrlToBytes(mediaDataUrl);
         const mimeMatch = /^data:([^;,]+)/i.exec(mediaDataUrl);
         mediaMimeType = mimeMatch?.[1] || (isAudio ? 'audio/mp4' : 'image/jpeg');
         const encryptedMedia = await encryptMediaBytes(

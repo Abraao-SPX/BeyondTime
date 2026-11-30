@@ -135,6 +135,11 @@ public class UserChatKey {
         this.keyVersion += 1;
     }
 
+    public void rewrapSealedEnvelope(String sealedVaultSecret, String sealedVaultIv) {
+        this.sealedVaultSecret = sealedVaultSecret;
+        this.sealedVaultIv = sealedVaultIv;
+    }
+
     @PrePersist
     void onCreate() {
         OffsetDateTime now = OffsetDateTime.now();

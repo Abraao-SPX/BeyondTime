@@ -54,6 +54,8 @@ export function AccessibilityPanelRF09({
 
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     applyFontScale(fontScale);
@@ -68,7 +70,7 @@ export function AccessibilityPanelRF09({
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === 'Escape') {
         event.preventDefault();
-        onClose();
+        onCloseRef.current();
       }
     }
 
@@ -77,7 +79,7 @@ export function AccessibilityPanelRF09({
       window.removeEventListener('keydown', handleKeyDown);
       previousFocusRef.current?.focus();
     };
-  }, [isOpen, onClose]);
+  }, [isOpen]);
 
   function handleScaleChange(newScale: FontScaleStep) {
     setFontScale(newScale);

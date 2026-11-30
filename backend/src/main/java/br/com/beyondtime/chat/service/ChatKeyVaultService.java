@@ -156,7 +156,15 @@ public class ChatKeyVaultService {
 
         usedJtiRepository.saveAndFlush(new UsedBiometricUnlockJti(jti, userId));
 
-        String vaultSecret = envelopeCrypto.unseal(entity.getSealedVaultSecret(), entity.getSealedVaultIv());
+        ChatVaultEnvelopeCrypto.UnsealResult unsealResult = envelopeCrypto.unsealWithMetadata(
+                entity.getSealedVaultSecret(), entity.getSealedVaultIv()
+        );
+        String vaultSecret = unsealResult.plainVaultSecret();
+        if (unsealResult.usedLegacyKek()) {
+            ChatVaultEnvelopeCrypto.SealedEnvelope rewrapped = envelopeCrypto.seal(vaultSecret);
+            entity.rewrapSealedEnvelope(rewrapped.sealedCiphertext(), rewrapped.sealedIv());
+            userChatKeyRepository.save(entity);
+        }
 
         return new BiometricVaultUnlockResponse(
                 entity.getUserId(),
