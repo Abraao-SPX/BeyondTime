@@ -1,8 +1,7 @@
 {
   "expo": {
     "name": "BeyondTime",
-    "slug": "abraao",
-    "owner": "abraao23436s-team",
+    "slug": "beyondtime",
     "scheme": "beyondtime",
     "version": "1.1.0",
     "orientation": "portrait",
@@ -72,14 +71,14 @@
     ],
     "extra": {
       "eas": {
-        "projectId": "0ac2c549-da78-40f8-8c69-c450820db31d"
+        "projectId": "6f1e91f8-6be6-4b86-b9df-fd777e05d293"
       }
     },
     "runtimeVersion": {
       "policy": "appVersion"
     },
     "updates": {
-      "url": "https://u.expo.dev/0ac2c549-da78-40f8-8c69-c450820db31d",
+      "url": "https://u.expo.dev/6f1e91f8-6be6-4b86-b9df-fd777e05d293",
       "enabled": true,
       "checkAutomatically": "ON_LOAD",
       "fallbackToCacheTimeout": 0

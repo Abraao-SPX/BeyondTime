@@ -116,7 +116,10 @@ services:
         VITE_FIREBASE_STORAGE_BUCKET: ${VITE_FIREBASE_STORAGE_BUCKET:-}
         VITE_FIREBASE_MESSAGING_SENDER_ID: ${VITE_FIREBASE_MESSAGING_SENDER_ID:-}
         VITE_FIREBASE_APP_ID: ${VITE_FIREBASE_APP_ID:-}
+        FIREBASE_AUTH_DOMAIN: ${FIREBASE_AUTH_DOMAIN:-${VITE_FIREBASE_AUTH_DOMAIN:-beyondtime.firebaseapp.com}}
     container_name: beyondtime-site
+    environment:
+      FIREBASE_AUTH_DOMAIN: ${FIREBASE_AUTH_DOMAIN:-${VITE_FIREBASE_AUTH_DOMAIN:-beyondtime.firebaseapp.com}}
     ports:
       - "${SITE_PORT:-8085}:80"
     extra_hosts:

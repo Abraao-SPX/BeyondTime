@@ -28,9 +28,33 @@ module.exports = ({ config }) => {
   };
   delete androidConfig.googleServicesFile;
 
-  return {
+  const customProjectId = (process.env.EXPO_EAS_PROJECT_ID || '').trim();
+  const customSlug = (process.env.EXPO_SLUG || '').trim();
+  const customOwner = (process.env.EXPO_OWNER || '').trim();
+
+  const nextConfig = {
     ...config,
+    ...(customSlug ? { slug: customSlug } : {}),
+    ...(customOwner ? { owner: customOwner } : {}),
     android: androidConfig,
     plugins,
   };
+
+  if (customProjectId) {
+    nextConfig.extra = {
+      ...(config.extra || {}),
+      eas: {
+        ...((config.extra && config.extra.eas) || {}),
+        projectId: customProjectId,
+      },
+    };
+    if (config.updates) {
+      nextConfig.updates = {
+        ...config.updates,
+        url: `https://u.expo.dev/${customProjectId}`,
+      };
+    }
+  }
+
+  return nextConfig;
 };

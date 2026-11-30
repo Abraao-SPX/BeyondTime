@@ -30,7 +30,7 @@ export interface RecoveredSocialAuthResult {
 export const MOBILE_CALLBACK_URI = 'beyondtime://auth-callback';
 const PENDING_SOCIAL_AUTH_STORAGE_KEY = 'beyondtime_pending_social_auth_v1';
 const PENDING_SOCIAL_AUTH_TTL_MS = 10 * 60 * 1000;
-const ANDROID_CANCEL_GRACE_MS = 1200;
+export const ANDROID_CANCEL_GRACE_MS = 4500;
 
 // Somente na web maybeCompleteAuthSession deve rodar no top-level (MOB-01)
 if (Platform.OS === 'web') {
@@ -272,7 +272,7 @@ async function openSocialAuthOnAndroid(
       }
     });
 
-    // 2. Aguardar janela de graça de 1200ms ao voltar para 'active' para permitir entrega do Linking 'url'
+    // 2. Aguardar janela de graça de 4500ms ao voltar para 'active' para permitir entrega do Linking 'url' em Android de entrada
     const appStateSub = AppState.addEventListener('change', (nextState) => {
       if (settled) return;
       if (nextState !== 'active') {
@@ -318,7 +318,7 @@ async function openSocialAuthOnAndroid(
  * - Zero segredos ou chaves Firebase/Meta no APK (Protocolo de Vazamento Zero).
  * - Valida CSRF `state` e recebe o Firebase ID Token apenas no fragmento `#` da URL customizada `beyondtime://`.
  * - No Android (MOB-01): usa `openBrowserAsync({ showInRecents: true })` + listener `Linking` pré-registrado
- *   + janela de graça de 1200ms + persistência de contexto em AsyncStorage para cold-start.
+ *   + janela de graça de 4500ms + persistência de contexto em AsyncStorage para cold-start.
  */
 export async function authenticateSocialViaBrowser(
   provider: SocialAuthProvider,
