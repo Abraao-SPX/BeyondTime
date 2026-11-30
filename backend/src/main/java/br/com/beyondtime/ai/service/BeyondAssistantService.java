@@ -26,6 +26,7 @@ import io.github.resilience4j.timelimiter.TimeLimiterConfig;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -39,8 +40,11 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
 /**
@@ -56,6 +60,7 @@ public class BeyondAssistantService {
     public static final String LOCAL_MODEL_ID = "local-sergipe-templates-v1";
 
     private static final Logger log = LoggerFactory.getLogger(BeyondAssistantService.class);
+    private static final long DISPATCH_WAIT_WARN_THRESHOLD_MS = 100L;
 
     private final ConversationRepository conversationRepository;
     private final ChatMatchRepository chatMatchRepository;
@@ -69,8 +74,9 @@ public class BeyondAssistantService {
     private final LocalIcebreakerFallbackService localFallbackService;
     private final CircuitBreaker circuitBreaker;
     private final TimeLimiter timeLimiter;
-    private final ExecutorService llmExecutor;
+    private final ThreadPoolExecutor llmExecutor;
 
+    @Autowired
     public BeyondAssistantService(
             ConversationRepository conversationRepository,
             ChatMatchRepository chatMatchRepository,
@@ -82,7 +88,9 @@ public class BeyondAssistantService {
             IcebreakerRequestLogRepository requestLogRepository,
             ExternalLlmIcebreakerClient externalLlmClient,
             LocalIcebreakerFallbackService localFallbackService,
-            @Value("${beyondtime.ai.timeout-ms:2000}") int timeoutMs) {
+            @Value("${beyondtime.ai.timeout-ms:2000}") int timeoutMs,
+            @Value("${beyondtime.ai.executor.core-pool-size:8}") int corePoolSize,
+            @Value("${beyondtime.ai.executor.max-pool-size:32}") int maxPoolSize) {
         this.conversationRepository = conversationRepository;
         this.chatMatchRepository = chatMatchRepository;
         this.chatUserBlockRepository = chatUserBlockRepository;
@@ -95,12 +103,16 @@ public class BeyondAssistantService {
         this.localFallbackService = localFallbackService;
 
         int boundedTimeoutMs = Math.max(200, Math.min(timeoutMs, 2000));
+        int boundedCorePool = Math.max(2, Math.min(corePoolSize, 32));
+        int boundedMaxPool = Math.max(boundedCorePool, Math.min(maxPoolSize, 64));
+
         CircuitBreakerConfig cbConfig = CircuitBreakerConfig.custom()
                 .failureRateThreshold(50.0f)
                 .slidingWindowSize(6)
                 .minimumNumberOfCalls(3)
                 .waitDurationInOpenState(Duration.ofSeconds(30))
                 .permittedNumberOfCallsInHalfOpenState(2)
+                .ignoreExceptions(RejectedExecutionException.class)
                 .build();
         this.circuitBreaker = CircuitBreaker.of("beyondAssistantIcebreaker", cbConfig);
 
@@ -109,11 +121,26 @@ public class BeyondAssistantService {
                 .cancelRunningFuture(true)
                 .build();
         this.timeLimiter = TimeLimiter.of("beyondAssistantIcebreaker", tlConfig);
-        this.llmExecutor = Executors.newFixedThreadPool(8, runnable -> {
-            Thread thread = new Thread(runnable, "beyond-assistant-llm");
-            thread.setDaemon(true);
-            return thread;
-        });
+
+        AtomicInteger threadSequence = new AtomicInteger(1);
+        this.llmExecutor = new ThreadPoolExecutor(
+                boundedCorePool,
+                boundedMaxPool,
+                60L,
+                TimeUnit.SECONDS,
+                new SynchronousQueue<>(),
+                runnable -> {
+                    Thread thread = new Thread(runnable, "beyond-assistant-llm-" + threadSequence.getAndIncrement());
+                    thread.setDaemon(true);
+                    return thread;
+                },
+                new ThreadPoolExecutor.AbortPolicy()
+        );
+        this.llmExecutor.allowCoreThreadTimeOut(true);
+    }
+
+    ThreadPoolExecutor getLlmExecutor() {
+        return llmExecutor;
     }
 
     @PreDestroy
@@ -161,9 +188,9 @@ public class BeyondAssistantService {
 
         Integer cityId = peerProfile.getCityId() != null ? peerProfile.getCityId() : myProfile.getCityId();
         String cityName = cityId != null
-                ? cityRepository.findById(cityId).map(City::getName).orElse("Aracaju")
-                : "Aracaju";
-        String regionContext = "Sergipe / " + cityName;
+                ? cityRepository.findById(cityId).map(City::getName).orElse("Sergipe")
+                : "Sergipe";
+        String regionContext = "Sergipe".equalsIgnoreCase(cityName) ? "Sergipe" : "Sergipe / " + cityName;
 
         // Sanitização LGPD: apenas primeiro nome
         String safeMyFirstName = LocalIcebreakerFallbackService.sanitizeFirstName(myProfile.getFirstName());
@@ -177,21 +204,49 @@ public class BeyondAssistantService {
             try {
                 Callable<List<IcebreakerSuggestion>> timedCall = TimeLimiter.decorateFutureSupplier(
                         timeLimiter,
-                        () -> CompletableFuture.supplyAsync(
-                                () -> externalLlmClient.requestSuggestions(
-                                        safeMyFirstName,
-                                        safePeerFirstName,
-                                        sharedHobbyNames,
-                                        regionContext
-                                ),
-                                llmExecutor
-                        )
+                        () -> {
+                            long submittedAtNs = System.nanoTime();
+                            return CompletableFuture.supplyAsync(
+                                    () -> {
+                                        long dispatchWaitMs = Math.max(0L, (System.nanoTime() - submittedAtNs) / 1_000_000L);
+                                        if (dispatchWaitMs >= DISPATCH_WAIT_WARN_THRESHOLD_MS) {
+                                            log.warn(
+                                                    "BeyondAssistant LLM aguardou {}ms para iniciar execucao (activeThreads={}, poolSize={})",
+                                                    dispatchWaitMs,
+                                                    llmExecutor.getActiveCount(),
+                                                    llmExecutor.getPoolSize()
+                                            );
+                                        }
+                                        return externalLlmClient.requestSuggestions(
+                                                safeMyFirstName,
+                                                safePeerFirstName,
+                                                sharedHobbyNames,
+                                                regionContext
+                                        );
+                                    },
+                                    llmExecutor
+                            );
+                        }
                 );
                 Callable<List<IcebreakerSuggestion>> protectedCall =
                         CircuitBreaker.decorateCallable(circuitBreaker, timedCall);
                 details = protectedCall.call();
                 source = SOURCE_SPRING_AI_LLM;
                 providerModel = externalLlmClient.getModel();
+            } catch (RejectedExecutionException ex) {
+                log.warn(
+                        "Pool elastico do BeyondAssistant LLM atingiu capacidade maxima ({}); acionando fallback local imediato",
+                        llmExecutor.getMaximumPoolSize()
+                );
+                details = localFallbackService.generateLocalSuggestions(
+                        safePeerFirstName,
+                        sharedHobbyIds,
+                        sharedHobbyNames,
+                        cityId,
+                        cityName
+                );
+                source = SOURCE_LOCAL_FALLBACK;
+                providerModel = LOCAL_MODEL_ID;
             } catch (Exception ex) {
                 log.warn("BeyondAssistant LLM falhou ou excedeu timeout (2000ms); acionando LocalIcebreakerFallbackService: {}", ex.getMessage());
                 details = localFallbackService.generateLocalSuggestions(

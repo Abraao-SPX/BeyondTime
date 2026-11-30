@@ -22,6 +22,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * RF10 — Endpoint oficial do Assistente Virtual Quebra-Gelo (BeyondAssistant).
@@ -31,10 +32,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class BeyondAssistantController {
 
     private static final long WINDOW_MILLIS = 60_000L;
+    private static final int MAX_BUCKETS = 10_000;
+    private static final int CLEANUP_MASK = 255;
 
     private final BeyondAssistantService beyondAssistantService;
     private final int maxRequestsPerMinute;
     private final Map<UUID, Deque<Long>> requestTimestampsByUser = new ConcurrentHashMap<>();
+    private final AtomicInteger requestCounter = new AtomicInteger(0);
 
     @Autowired
     public BeyondAssistantController(
@@ -61,6 +65,11 @@ public class BeyondAssistantController {
     private void enforceRateLimit(UUID userId) {
         long now = System.currentTimeMillis();
         long cutoff = now - WINDOW_MILLIS;
+
+        if ((requestCounter.incrementAndGet() & CLEANUP_MASK) == 0 || requestTimestampsByUser.size() > MAX_BUCKETS) {
+            evictInactiveBuckets(cutoff);
+        }
+
         AtomicBoolean limited = new AtomicBoolean(false);
 
         requestTimestampsByUser.compute(userId, (key, existing) -> {
@@ -75,7 +84,7 @@ public class BeyondAssistantController {
             } else {
                 deque.addLast(now);
             }
-            return deque;
+            return deque.isEmpty() ? null : deque;
         });
 
         if (limited.get()) {
@@ -85,5 +94,22 @@ public class BeyondAssistantController {
                     HttpStatus.TOO_MANY_REQUESTS
             );
         }
+    }
+
+    void evictInactiveBuckets(long cutoffMillis) {
+        for (UUID key : requestTimestampsByUser.keySet()) {
+            requestTimestampsByUser.computeIfPresent(key, (k, queue) -> {
+                while (true) {
+                    Long head = queue.peekFirst();
+                    if (head == null || head > cutoffMillis) break;
+                    queue.pollFirst();
+                }
+                return queue.isEmpty() ? null : queue;
+            });
+        }
+    }
+
+    int getTrackedBucketCount() {
+        return requestTimestampsByUser.size();
     }
 }

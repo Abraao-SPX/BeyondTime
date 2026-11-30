@@ -7,6 +7,7 @@ import br.com.beyondtime.location.domain.SafePublicPlace;
 import br.com.beyondtime.location.repository.SafePublicPlaceRepository;
 import org.springframework.stereotype.Service;
 
+import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashSet;
@@ -22,7 +23,7 @@ import java.util.stream.Collectors;
  * RF10 — Fallback local ultra-rápido (&lt; 50ms) para o BeyondAssistant.
  * Opera 100% no banco relacional local (icebreaker_templates + safe_public_places)
  * sem expor PII à rede externa e garantindo estritamente 3 frases corteses (&lt; 20 palavras)
- * adaptadas à cultura de Sergipe.
+ * adaptadas à cultura de todos os municípios de Sergipe.
  */
 @Service
 public class LocalIcebreakerFallbackService {
@@ -30,12 +31,46 @@ public class LocalIcebreakerFallbackService {
     public static final int MAX_WORDS_EXCLUSIVE = 20;
     public static final int REQUIRED_SUGGESTIONS = 3;
     private static final Pattern FIRST_NAME_TOKEN = Pattern.compile("[\\p{L}][\\p{L}'-]{1,23}");
+    private static final Pattern DIACRITICS = Pattern.compile("\\p{InCombiningDiacriticalMarks}+");
 
     private static final List<String> GENERIC_SERGIPE_TEMPLATES = List.of(
-            "Olá {nome_b}! Que alegria nos conectarmos por aqui. Como tem sido sua semana em Sergipe?",
-            "Oi {nome_b}! Adorei conhecer seu perfil. Você gosta de passear pela Orla de Atalaia?",
-            "Olá {nome_b}! Que bom dar match com você. O que você mais gosta de fazer aos fins de semana?",
-            "Oi {nome_b}! Nada como uma boa conversa tranquila. Qual lugar de Aracaju você mais aprecia?"
+            "Olá {nome_b}! Que alegria nos conectarmos por aqui. Como tem sido sua semana em {cidade}?",
+            "Oi {nome_b}! Adorei conhecer seu perfil. Qual cantinho de {cidade} você mais gosta de visitar?",
+            "Olá {nome_b}! Que bom nos conectarmos. O que você mais gosta de fazer no fim de semana?",
+            "Oi {nome_b}! Nada como uma boa conversa tranquila. Qual tradição de Sergipe você mais aprecia?"
+    );
+
+    private static final Map<String, List<String>> REGIONAL_CITY_TEMPLATES = Map.ofEntries(
+            Map.entry("aracaju", List.of(
+                    "Oi {nome_b}! Você costuma passear pela Orla de Atalaia ou pelo Parque da Sementeira?"
+            )),
+            Map.entry("itabaiana", List.of(
+                    "Oi {nome_b}! Que alegria conhecer alguém de Itabaiana. Você gosta de passear perto da Serra?"
+            )),
+            Map.entry("lagarto", List.of(
+                    "Oi {nome_b}! Adorei ver que é de Lagarto. Qual praça ou café você mais aprecia aí?"
+            )),
+            Map.entry("estancia", List.of(
+                    "Oi {nome_b}! Que bom conhecer alguém de Estância. Você aprecia a cultura junina e as praias daí?"
+            )),
+            Map.entry("sao cristovao", List.of(
+                    "Oi {nome_b}! São Cristóvão tem tanta história. Qual praça histórica você mais aprecia visitar?"
+            )),
+            Map.entry("nossa senhora do socorro", List.of(
+                    "Oi {nome_b}! Que alegria conectar com alguém de Socorro. Qual passeio você mais gosta por aí?"
+            )),
+            Map.entry("barra dos coqueiros", List.of(
+                    "Oi {nome_b}! Adorei seu perfil na Barra dos Coqueiros. Você gosta de caminhar pela orla?"
+            )),
+            Map.entry("propria", List.of(
+                    "Oi {nome_b}! Que bom conhecer alguém de Propriá. Você gosta de passear perto do São Francisco?"
+            ))
+    );
+
+    private static final List<String> ARACAJU_ONLY_MARKERS = List.of(
+            "aracaju",
+            "orla de atalaia",
+            "parque da sementeira"
     );
 
     private final IcebreakerTemplateRepository templateRepository;
@@ -55,10 +90,14 @@ public class LocalIcebreakerFallbackService {
             Integer cityId,
             String cityName) {
         String safePeerName = sanitizeFirstName(peerFirstNameRaw);
+        String safeCity = sanitizeCityName(cityName);
+        String normalizedCity = normalizeKey(safeCity);
+        boolean aracajuContext = isAracajuContext(normalizedCity);
+
         List<SafePublicPlace> places = cityId != null
                 ? safePublicPlaceRepository.findByCityIdAndActiveTrueOrderByNameAsc(cityId)
-                : List.of();
-        if (places.isEmpty()) {
+                : safePublicPlaceRepository.findByActiveTrueOrderByNameAsc();
+        if (cityId != null && places.isEmpty() && aracajuContext) {
             places = safePublicPlaceRepository.findByActiveTrueOrderByNameAsc();
         }
         Map<Integer, SafePublicPlace> placeById = places.stream()
@@ -77,7 +116,10 @@ public class LocalIcebreakerFallbackService {
                 if (results.size() >= REQUIRED_SUGGESTIONS) {
                     break;
                 }
-                String rendered = renderTemplate(template.getTemplateText(), safePeerName);
+                if (!aracajuContext && isAracajuSpecific(template.getTemplateText())) {
+                    continue;
+                }
+                String rendered = renderTemplate(template.getTemplateText(), safePeerName, safeCity);
                 String safePlaceHint = template.getSafePlaceId() != null && placeById.containsKey(template.getSafePlaceId())
                         ? placeById.get(template.getSafePlaceId()).getName()
                         : null;
@@ -103,8 +145,8 @@ public class LocalIcebreakerFallbackService {
             }
         }
 
-        // 3. Adiciona até 1 sugestão amigável mencionando local público seguro em Sergipe
-        if (results.size() < REQUIRED_SUGGESTIONS && !places.isEmpty()) {
+        // 3. Adiciona sugestão amigável mencionando local público seguro da cidade ou referência regional do município
+        if (results.size() < REQUIRED_SUGGESTIONS && !places.isEmpty() && (cityId != null || aracajuContext)) {
             List<SafePublicPlace> shuffledPlaces = new ArrayList<>(places);
             Collections.shuffle(shuffledPlaces);
             for (SafePublicPlace place : shuffledPlaces) {
@@ -119,9 +161,17 @@ public class LocalIcebreakerFallbackService {
                 );
                 addIfValid(results, seenNormalized, candidate, "LOCAL_SEGURO_SERGIPE", placeName);
             }
+        } else if (results.size() < REQUIRED_SUGGESTIONS) {
+            List<String> regionalTemplates = REGIONAL_CITY_TEMPLATES.getOrDefault(normalizedCity, List.of());
+            for (String regional : regionalTemplates) {
+                if (results.size() >= REQUIRED_SUGGESTIONS) {
+                    break;
+                }
+                addIfValid(results, seenNormalized, renderTemplate(regional, safePeerName, safeCity), "CULTURA_SERGIPANA", null);
+            }
         }
 
-        // 4. Completa com outros templates ativos do catálogo local
+        // 4. Completa com outros templates ativos do catálogo local coerentes com o município
         if (results.size() < REQUIRED_SUGGESTIONS) {
             List<IcebreakerTemplate> allActive = new ArrayList<>(templateRepository.findByActiveTrue());
             Collections.shuffle(allActive);
@@ -129,14 +179,23 @@ public class LocalIcebreakerFallbackService {
                 if (results.size() >= REQUIRED_SUGGESTIONS) {
                     break;
                 }
-                String rendered = renderTemplate(template.getTemplateText(), safePeerName);
+                if (!aracajuContext && isAracajuSpecific(template.getTemplateText())) {
+                    continue;
+                }
+                String rendered = renderTemplate(template.getTemplateText(), safePeerName, safeCity);
                 addIfValid(results, seenNormalized, rendered, "CULTURA_SERGIPANA", null);
             }
         }
 
-        // 5. Fallback garantido em memória caso a tabela esteja vazia
+        // 5. Fallback garantido em memória parametrizado pelo município de Sergipe
         if (results.size() < REQUIRED_SUGGESTIONS) {
-            String safeCity = (cityName != null && !cityName.isBlank()) ? cityName.trim() : "Sergipe";
+            List<String> regionalTemplates = REGIONAL_CITY_TEMPLATES.getOrDefault(normalizedCity, List.of());
+            for (String regional : regionalTemplates) {
+                if (results.size() >= REQUIRED_SUGGESTIONS) {
+                    break;
+                }
+                addIfValid(results, seenNormalized, renderTemplate(regional, safePeerName, safeCity), "ACOLHIMENTO_SERGIPE", null);
+            }
             String cityCandidate = String.format(
                     "Olá %s! Que bom nos conectarmos por aqui em %s. Como está sendo o seu dia?",
                     safePeerName,
@@ -147,7 +206,7 @@ public class LocalIcebreakerFallbackService {
                 if (results.size() >= REQUIRED_SUGGESTIONS) {
                     break;
                 }
-                addIfValid(results, seenNormalized, renderTemplate(generic, safePeerName), "ACOLHIMENTO_SERGIPE", null);
+                addIfValid(results, seenNormalized, renderTemplate(generic, safePeerName, safeCity), "ACOLHIMENTO_SERGIPE", null);
             }
         }
 
@@ -202,11 +261,46 @@ public class LocalIcebreakerFallbackService {
         return truncated;
     }
 
-    private String renderTemplate(String template, String safePeerName) {
+    private String renderTemplate(String template, String safePeerName, String safeCity) {
         if (template == null) {
             return "";
         }
-        return enforceMaxWords(template.replace("{nome_b}", safePeerName));
+        return enforceMaxWords(
+                template.replace("{nome_b}", safePeerName)
+                        .replace("{cidade}", safeCity)
+        );
+    }
+
+    static String sanitizeCityName(String rawCity) {
+        if (rawCity == null || rawCity.isBlank()) {
+            return "Sergipe";
+        }
+        String clean = rawCity.replaceAll("[^\\p{L}\\s'-]", "").replaceAll("\\s+", " ").trim();
+        return clean.isBlank() ? "Sergipe" : clean;
+    }
+
+    private static String normalizeKey(String value) {
+        if (value == null || value.isBlank()) {
+            return "";
+        }
+        String decomposed = Normalizer.normalize(value.trim(), Normalizer.Form.NFD);
+        return DIACRITICS.matcher(decomposed).replaceAll("").toLowerCase(Locale.ROOT);
+    }
+
+    private static boolean isAracajuContext(String normalizedCity) {
+        return normalizedCity.isBlank()
+                || "aracaju".equals(normalizedCity)
+                || "sergipe".equals(normalizedCity);
+    }
+
+    private static boolean isAracajuSpecific(String text) {
+        String normalized = normalizeKey(text);
+        for (String marker : ARACAJU_ONLY_MARKERS) {
+            if (normalized.contains(marker)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private String sanitizeHobbyLabel(String rawHobby) {
