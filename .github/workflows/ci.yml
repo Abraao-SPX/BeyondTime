@@ -42,7 +42,7 @@ jobs:
         run: npm run build
 
   mobile-app:
-    name: Mobile Expo React Native (TypeScript Check)
+    name: Mobile Expo React Native (TypeScript + Vitest)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -57,6 +57,9 @@ jobs:
       - name: TypeScript strict check
         working-directory: mobile
         run: npm run typecheck
+      - name: Run Mobile Vitest unit tests
+        working-directory: mobile
+        run: npm test
 
   python-microservices:
     name: Python Microservices (Syntax & Compile Check)

@@ -109,7 +109,11 @@ public class BeyondAssistantService {
                 .cancelRunningFuture(true)
                 .build();
         this.timeLimiter = TimeLimiter.of("beyondAssistantIcebreaker", tlConfig);
-        this.llmExecutor = Executors.newCachedThreadPool();
+        this.llmExecutor = Executors.newFixedThreadPool(8, runnable -> {
+            Thread thread = new Thread(runnable, "beyond-assistant-llm");
+            thread.setDaemon(true);
+            return thread;
+        });
     }
 
     @PreDestroy
