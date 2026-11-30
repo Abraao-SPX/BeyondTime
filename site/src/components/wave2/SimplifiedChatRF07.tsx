@@ -142,6 +142,7 @@ export function SimplifiedChatRF07({
   const recordingTimerRef = useRef<number | null>(null);
   const cancelRecordingFlagRef = useRef(false);
   const recordingSecondsRef = useRef(0);
+  const isStartingRecordingRef = useRef(false);
 
   const activeThread =
     threads.find((item) => item.contactId === activeThreadId) ?? threads[0] ?? null;
@@ -172,10 +173,20 @@ export function SimplifiedChatRF07({
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      cancelRecordingFlagRef.current = true;
       if (recordingTimerRef.current !== null) {
         window.clearInterval(recordingTimerRef.current);
+        recordingTimerRef.current = null;
+      }
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {
+          // ignora se já finalizado
+        }
       }
       streamRef.current?.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
     };
   }, []);
 
@@ -343,7 +354,16 @@ export function SimplifiedChatRF07({
   }
 
   async function handleStartRecording() {
-    if (!activeThread || sendingBlocked) return;
+    if (
+      !activeThread ||
+      sendingBlocked ||
+      isRecording ||
+      isStartingRecordingRef.current ||
+      streamRef.current ||
+      mediaRecorderRef.current
+    ) {
+      return;
+    }
     setMediaNotice(null);
 
     if (
@@ -358,6 +378,7 @@ export function SimplifiedChatRF07({
       return;
     }
 
+    isStartingRecordingRef.current = true;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       if (!isMountedRef.current) {
@@ -455,6 +476,8 @@ export function SimplifiedChatRF07({
           'Não foi possível acessar o microfone. Verifique a permissão no navegador e tente novamente.'
         );
       }
+    } finally {
+      isStartingRecordingRef.current = false;
     }
   }
 

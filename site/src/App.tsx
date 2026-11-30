@@ -331,8 +331,13 @@ export function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
+  const authSessionRef = useRef<AuthSession | null>(authSession);
+  authSessionRef.current = authSession;
+  const authSessionUserId = authSession?.userId ?? null;
+
   useEffect(() => {
-    if (!authSession) {
+    const currentSession = authSessionRef.current;
+    if (!currentSession || !authSessionUserId) {
       setIsLoadingProfile(false);
       setProfileLoadError(null);
       setServerProfile(null);
@@ -342,7 +347,7 @@ export function App() {
       setOrphanNotice(null);
       return;
     }
-    if (import.meta.env.DEV && authSession.userId === 'dev-preview-50plus') {
+    if (import.meta.env.DEV && currentSession.userId === 'dev-preview-50plus') {
       setIsLoadingProfile(false);
       setProfileLoadError(null);
       return;
@@ -350,7 +355,7 @@ export function App() {
     let active = true;
     setIsLoadingProfile(true);
     setProfileLoadError(null);
-    fetchMyProfile(authSession)
+    fetchMyProfile(currentSession)
       .then((profile) => {
         if (active) {
           setServerProfile(profile);
@@ -397,7 +402,7 @@ export function App() {
     return () => {
       active = false;
     };
-  }, [authSession, profileRetryTick]);
+  }, [authSessionUserId, profileRetryTick]);
 
   async function handleLogout() {
     try {

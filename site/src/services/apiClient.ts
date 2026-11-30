@@ -6,7 +6,7 @@ const AUTH_SESSION_KEY = 'beyondtime_auth_session_v1';
 const REMEMBER_ME_FLAG_KEY = 'beyondtime_remember_me_active';
 
 let authSessionGeneration = 0;
-let inFlightRefreshPromise: Promise<AuthSession | null> | null = null;
+let inFlightRefreshPromise: Promise<RefreshOutcome> | null = null;
 let onSessionUpdatedCb: ((session: AuthSession) => void) | null = null;
 let onSessionExpiredCb: (() => void) | null = null;
 
@@ -110,28 +110,39 @@ export async function fetchWithSessionRefresh(
     if (await isNonExpired401Error(response)) {
       return response;
     }
-    const refreshed = await refreshSessionSingleFlight(session, startGen);
-    if (refreshed?.accessToken && startGen === authSessionGeneration) {
-      response = await execute(refreshed.accessToken);
-    } else if (startGen === authSessionGeneration) {
+    const refreshResult = await refreshSessionSingleFlight(session, startGen);
+    if (refreshResult.status === 'refreshed' && startGen === authSessionGeneration) {
+      response = await execute(refreshResult.session.accessToken);
+    } else if (refreshResult.status === 'expired' && startGen === authSessionGeneration) {
       clearAuthSession();
       clearUserProfile();
       onSessionExpiredCb?.();
+    } else if (refreshResult.status === 'transient') {
+      throw new ApiError(
+        'Não foi possível renovar sua sessão por uma instabilidade temporária de conexão. Tente novamente.',
+        0,
+        'NETWORK_ERROR'
+      );
     }
   }
   return response;
 }
 
+type RefreshOutcome =
+  | { status: 'refreshed'; session: AuthSession }
+  | { status: 'expired' }
+  | { status: 'transient' };
+
 async function refreshSessionSingleFlight(
   session: AuthSession,
   expectedGen: number
-): Promise<AuthSession | null> {
-  if (!session.refreshToken) return null;
+): Promise<RefreshOutcome> {
+  if (!session.refreshToken) return { status: 'expired' };
   if (!inFlightRefreshPromise) {
     inFlightRefreshPromise = refreshSession(session.refreshToken, expectedGen)
-      .then((refreshed) => {
+      .then((refreshed): RefreshOutcome => {
         if (expectedGen !== authSessionGeneration) {
-          return null;
+          return { status: 'transient' };
         }
         session.accessToken = refreshed.accessToken;
         session.refreshToken = refreshed.refreshToken;
@@ -139,9 +150,15 @@ async function refreshSessionSingleFlight(
         session.authProvider = refreshed.authProvider;
         session.hasPassword = refreshed.hasPassword;
         onSessionUpdatedCb?.({ ...session });
-        return refreshed;
+        return { status: 'refreshed', session: refreshed };
       })
-      .catch(() => null)
+      .catch((err): RefreshOutcome => {
+        // Somente 401/403 indicam refresh token revogado/expirado; erros de rede (0) ou 5xx são transitórios
+        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+          return { status: 'expired' };
+        }
+        return { status: 'transient' };
+      })
       .finally(() => {
         inFlightRefreshPromise = null;
       });
