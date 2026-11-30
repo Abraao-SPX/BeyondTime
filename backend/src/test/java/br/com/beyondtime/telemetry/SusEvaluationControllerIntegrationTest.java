@@ -1,0 +1,186 @@
+package br.com.beyondtime.telemetry;
+
+import br.com.beyondtime.auth.dto.AuthResponse;
+import br.com.beyondtime.auth.dto.RegisterRequest;
+import br.com.beyondtime.shared.security.LoginRateLimitFilter;
+import br.com.beyondtime.shared.util.AgeValidator;
+import br.com.beyondtime.telemetry.domain.SusEvaluation;
+import br.com.beyondtime.telemetry.domain.SusPlatform;
+import br.com.beyondtime.telemetry.dto.SubmitSusEvaluationRequest;
+import br.com.beyondtime.telemetry.repository.SusEvaluationRepository;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDate;
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.closeTo;
+import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.notNullValue;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@SpringBootTest
+@AutoConfigureMockMvc
+@Transactional
+class SusEvaluationControllerIntegrationTest {
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private ObjectMapper objectMapper;
+
+    @Autowired
+    private SusEvaluationRepository susEvaluationRepository;
+
+    @Autowired
+    private LoginRateLimitFilter loginRateLimitFilter;
+
+    @BeforeEach
+    void resetRateLimit() {
+        loginRateLimitFilter.clearBuckets();
+    }
+
+    @Test
+    void shouldRejectUnauthenticatedRequestsToSusTelemetry() throws Exception {
+        mockMvc.perform(get("/api/v1/telemetry/sus/me"))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(get("/api/v1/telemetry/sus/summary"))
+                .andExpect(status().isUnauthorized());
+
+        SubmitSusEvaluationRequest payload = new SubmitSusEvaluationRequest(
+                SusPlatform.WEB, "GRUPO_FOCAL_50PLUS_SE",
+                5, 1, 5, 1, 5, 1, 5, 1, 5, 1, "Muito fácil!"
+        );
+        mockMvc.perform(post("/api/v1/telemetry/sus")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(payload)))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void shouldSubmitSusEvaluationPersistScoreAndComputeFocusGroupSummary() throws Exception {
+        AuthResponse userA = registerUser("sus.participante1@beyondtime.com.br", "79995010001", "SenhaSus2026!", 64);
+        AuthResponse userB = registerUser("sus.participante2@beyondtime.com.br", "79995010002", "SenhaSus2026!", 58);
+
+        // Participante 1: Score SUS = 95.00 (Meta > 85 atingida)
+        SubmitSusEvaluationRequest evalA = new SubmitSusEvaluationRequest(
+                SusPlatform.WEB,
+                "GRUPO_FOCAL_ARACAJU_T1",
+                5, 1, 5, 2, 5, 1, 5, 1, 4, 1,
+                "Botões grandes e fáceis de ler, adorei usar no computador."
+        );
+
+        mockMvc.perform(post("/api/v1/telemetry/sus")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + userA.accessToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(evalA)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.id", notNullValue()))
+                .andExpect(jsonPath("$.platform", is("WEB")))
+                .andExpect(jsonPath("$.focusGroupCohort", is("GRUPO_FOCAL_ARACAJU_T1")))
+                .andExpect(jsonPath("$.susScore", closeTo(95.0, 0.01)))
+                .andExpect(jsonPath("$.usabilityGrade", is("EXCELENTE")))
+                .andExpect(jsonPath("$.meetsTargetAbove85", is(true)));
+
+        // Participante 2: Score SUS = 87.50 (Meta > 85 atingida)
+        SubmitSusEvaluationRequest evalB = new SubmitSusEvaluationRequest(
+                SusPlatform.MOBILE_ANDROID,
+                "GRUPO_FOCAL_ARACAJU_T1",
+                5, 2, 5, 2, 5, 2, 5, 2, 4, 1,
+                "Muito simples no celular!"
+        );
+
+        mockMvc.perform(post("/api/v1/telemetry/sus")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + userB.accessToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(evalB)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.susScore", closeTo(87.5, 0.01)))
+                .andExpect(jsonPath("$.usabilityGrade", is("EXCELENTE")))
+                .andExpect(jsonPath("$.meetsTargetAbove85", is(true)));
+
+        // Verifica persistência no banco
+        List<SusEvaluation> persistedA = susEvaluationRepository.findByUserIdOrderByCreatedAtDesc(userA.userId());
+        assertThat(persistedA).hasSize(1);
+        assertThat(persistedA.get(0).getSusScore()).isEqualByComparingTo("95.00");
+
+        // Consulta histórico individual /me
+        mockMvc.perform(get("/api/v1/telemetry/sus/me")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + userA.accessToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(1)))
+                .andExpect(jsonPath("$[0].susScore", closeTo(95.0, 0.01)));
+
+        // Consulta resumo agregado do Grupo Focal 50+ (média = (95 + 87.5) / 2 = 91.25 > 85)
+        mockMvc.perform(get("/api/v1/telemetry/sus/summary")
+                        .param("cohort", "GRUPO_FOCAL_ARACAJU_T1")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + userA.accessToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalResponses", is(2)))
+                .andExpect(jsonPath("$.averageSusScore", closeTo(91.25, 0.01)))
+                .andExpect(jsonPath("$.minSusScore", closeTo(87.5, 0.01)))
+                .andExpect(jsonPath("$.maxSusScore", closeTo(95.0, 0.01)))
+                .andExpect(jsonPath("$.targetScore", closeTo(85.0, 0.01)))
+                .andExpect(jsonPath("$.meetsTargetAbove85", is(true)))
+                .andExpect(jsonPath("$.percentageAboveTarget", closeTo(100.0, 0.01)))
+                .andExpect(jsonPath("$.gradeBreakdown.EXCELENTE", is(2)))
+                .andExpect(jsonPath("$.averageByQuestion.q1", closeTo(5.0, 0.01)));
+    }
+
+    @Test
+    void shouldRejectInvalidAnswerRangeAndXssPayload() throws Exception {
+        AuthResponse user = registerUser("sus.validacao@beyondtime.com.br", "79995010003", "SenhaSus2026!", 62);
+
+        SubmitSusEvaluationRequest invalidRange = new SubmitSusEvaluationRequest(
+                SusPlatform.WEB, "GRUPO_FOCAL_50PLUS_SE",
+                6, 1, 5, 1, 5, 1, 5, 1, 5, 1, null
+        );
+        mockMvc.perform(post("/api/v1/telemetry/sus")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + user.accessToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(invalidRange)))
+                .andExpect(status().isBadRequest());
+
+        SubmitSusEvaluationRequest xssAttempt = new SubmitSusEvaluationRequest(
+                SusPlatform.WEB, "GRUPO_FOCAL_50PLUS_SE",
+                5, 1, 5, 1, 5, 1, 5, 1, 5, 1, "<script>alert(1)</script>"
+        );
+        mockMvc.perform(post("/api/v1/telemetry/sus")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + user.accessToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(xssAttempt)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code", is("XSS_PAYLOAD_DETECTED")));
+    }
+
+    private AuthResponse registerUser(String email, String phone, String password, int ageYears) throws Exception {
+        RegisterRequest req = new RegisterRequest(
+                email,
+                phone,
+                password,
+                LocalDate.now(AgeValidator.SERGIPE_ZONE).minusYears(ageYears)
+        );
+        MvcResult result = mockMvc.perform(post("/api/v1/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(req)))
+                .andExpect(status().isCreated())
+                .andReturn();
+        return objectMapper.readValue(result.getResponse().getContentAsString(), AuthResponse.class);
+    }
+}

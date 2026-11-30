@@ -999,6 +999,7 @@ export function AppNavigator() {
 
                 {activeTab === 'profile' && (
                   <HomePlaceholderScreen
+                    authSession={authSession}
                     userData={onboardingData}
                     isSocialAccount={isSocialAccount}
                     blockedContacts={blockedContacts}

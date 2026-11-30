@@ -19,13 +19,20 @@ import {
   ShieldCheckIcon,
   SunIcon,
 } from '../components/Icons';
+import { SusEvaluationModal } from '../components/SusEvaluationModal';
 import { HOBBIES_CATALOG } from '../constants/hobbiesTaxonomy';
+import {
+  fetchMySusEvaluations,
+  type AuthSession,
+  type SusEvaluationResponse,
+} from '../services/authService';
 import { SUPPORT_EMAIL, TOUCH_TARGET_MIN } from '../theme/theme';
 import { useTheme } from '../theme/ThemeContext';
 import type { OnboardingData } from '../types/onboarding';
 import type { BlockedContactMobile } from '../types/social';
 
 interface HomePlaceholderScreenProps {
+  authSession?: AuthSession | null;
   userData: OnboardingData;
   isSocialAccount?: boolean;
   blockedContacts?: BlockedContactMobile[];
@@ -38,6 +45,7 @@ interface HomePlaceholderScreenProps {
 const DELETE_COUNTDOWN_SECONDS = 5;
 
 export function HomePlaceholderScreen({
+  authSession = null,
   userData,
   isSocialAccount = false,
   blockedContacts,
@@ -52,6 +60,23 @@ export function HomePlaceholderScreen({
   const [deleteCountdown, setDeleteCountdown] = useState(DELETE_COUNTDOWN_SECONDS);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [showSusModal, setShowSusModal] = useState(false);
+  const [latestSus, setLatestSus] = useState<SusEvaluationResponse | null>(null);
+
+  useEffect(() => {
+    if (!authSession) return;
+    let active = true;
+    void fetchMySusEvaluations(authSession)
+      .then((list) => {
+        if (active && list.length > 0) {
+          setLatestSus(list[0]);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [authSession]);
 
   useEffect(() => {
     if (!showDeleteModal) return;
@@ -65,12 +90,7 @@ export function HomePlaceholderScreen({
         return prev - 1;
       });
     }, 1000);
-    const displayName = userData.fullName.trim() || 'Visitante BeyondTime';
-  const hobbyLabels = userData.selectedHobbies
-    .map((id) => HOBBIES_CATALOG.find((item) => item.id === id)?.label)
-    .filter((label): label is string => Boolean(label));
-
-  return () => clearInterval(timer);
+    return () => clearInterval(timer);
   }, [showDeleteModal]);
 
   const handleOpenSupport = () => {
@@ -285,6 +305,36 @@ export function HomePlaceholderScreen({
           </View>
         )}
 
+        {/* Avaliação SUS — Grupo Focal 50+ (RF-14) */}
+        {authSession ? (
+          <View
+            style={[
+              styles.sectionCard,
+              { backgroundColor: palette.surface, borderColor: palette.border },
+            ]}
+          >
+            <Text style={[styles.sectionTitle, { color: palette.textPrimary, fontSize: fs(18) }]}>
+              Avalie sua experiência (SUS — Grupo Focal 50+)
+            </Text>
+            <Text style={[styles.sectionSubtitle, { color: palette.textSecondary, fontSize: fs(14) }]}>
+              Responda 10 frases rápidas com botões grandes para nos ajudar a melhorar o BeyondTime.
+              {latestSus
+                ? `\nSua última nota SUS: ${latestSus.susScore.toFixed(1).replace('.', ',')} / 100.`
+                : ''}
+            </Text>
+            <AccessibleButton
+              label={
+                latestSus
+                  ? 'Responder avaliação SUS novamente'
+                  : 'Avaliar experiência no app (SUS)'
+              }
+              variant="secondary"
+              onPress={() => setShowSusModal(true)}
+              iconLeft={<ShieldCheckIcon size={20} color={palette.primaryText} />}
+            />
+          </View>
+        ) : null}
+
         <View style={styles.actions}>
           <AccessibleButton
             label={
@@ -327,6 +377,15 @@ export function HomePlaceholderScreen({
           Suporte oficial: {SUPPORT_EMAIL}
         </Text>
       </ScrollView>
+
+      {authSession ? (
+        <SusEvaluationModal
+          visible={showSusModal}
+          authSession={authSession}
+          onClose={() => setShowSusModal(false)}
+          onCompleted={(saved) => setLatestSus(saved)}
+        />
+      ) : null}
 
       <Modal
         visible={showDeleteModal}

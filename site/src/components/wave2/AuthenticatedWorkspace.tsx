@@ -62,6 +62,7 @@ import { FacialVerificationQrModal } from './FacialVerificationQrModal';
 import { MatchAffinityFeedRF05 } from './MatchAffinityFeedRF05';
 import { ReportContactModalRF12 } from './ReportContactModalRF12';
 import { SimplifiedChatRF07 } from './SimplifiedChatRF07';
+import { SusEvaluationSectionRF14 } from './SusEvaluationSectionRF14';
 
 interface AuthenticatedWorkspaceProps {
   authSession: AuthSession;
@@ -1457,6 +1458,13 @@ export function AuthenticatedWorkspace({
                 <BlockedContactsPanelRF08
                   blockedContacts={activeBlockedContacts}
                   onUnblock={handleUnblockContact}
+                />
+              </div>
+
+              <div className="editorial-profile__security-section">
+                <SusEvaluationSectionRF14
+                  authSession={authSession}
+                  isPreviewMode={isPreviewMode}
                 />
               </div>
 

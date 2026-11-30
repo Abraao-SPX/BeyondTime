@@ -579,3 +579,85 @@ export async function uploadMyAvatar(
 
   return (await response.json()) as AvatarUploadResult;
 }
+
+export type SusPlatformType = 'WEB' | 'MOBILE_ANDROID' | 'MOBILE_IOS' | 'MOBILE';
+export type SusUsabilityGrade = 'EXCELENTE' | 'BOM' | 'REGULAR' | 'CRITICO';
+
+export interface SubmitSusEvaluationPayload {
+  platform?: SusPlatformType;
+  focusGroupCohort?: string | null;
+  q1: number;
+  q2: number;
+  q3: number;
+  q4: number;
+  q5: number;
+  q6: number;
+  q7: number;
+  q8: number;
+  q9: number;
+  q10: number;
+  comments?: string | null;
+}
+
+export interface SusEvaluationResponse {
+  id: string;
+  userId: string;
+  platform: SusPlatformType;
+  focusGroupCohort: string | null;
+  q1: number;
+  q2: number;
+  q3: number;
+  q4: number;
+  q5: number;
+  q6: number;
+  q7: number;
+  q8: number;
+  q9: number;
+  q10: number;
+  susScore: number;
+  usabilityGrade: SusUsabilityGrade;
+  meetsTargetAbove85: boolean;
+  comments: string | null;
+  createdAt: string;
+}
+
+export interface SusFocusGroupSummaryResponse {
+  totalResponses: number;
+  averageSusScore: number;
+  minSusScore: number;
+  maxSusScore: number;
+  targetScore: number;
+  meetsTargetAbove85: boolean;
+  percentageAboveTarget: number;
+  cohortFilter: string | null;
+  gradeBreakdown: Record<string, number>;
+  averageByQuestion: Record<string, number>;
+}
+
+export async function submitSusEvaluation(
+  session: AuthSession,
+  payload: SubmitSusEvaluationPayload
+): Promise<SusEvaluationResponse> {
+  return authedJson<SusEvaluationResponse>(session, '/api/v1/telemetry/sus', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchMySusEvaluations(
+  session: AuthSession
+): Promise<SusEvaluationResponse[]> {
+  return authedJson<SusEvaluationResponse[]>(session, '/api/v1/telemetry/sus/me', {});
+}
+
+export async function fetchSusFocusGroupSummary(
+  session: AuthSession,
+  cohort?: string
+): Promise<SusFocusGroupSummaryResponse> {
+  const query = cohort && cohort.trim() ? `?cohort=${encodeURIComponent(cohort.trim())}` : '';
+  return authedJson<SusFocusGroupSummaryResponse>(
+    session,
+    `/api/v1/telemetry/sus/summary${query}`,
+    {}
+  );
+}

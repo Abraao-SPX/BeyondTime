@@ -1,0 +1,59 @@
+package br.com.beyondtime.telemetry;
+
+import br.com.beyondtime.telemetry.domain.SusUsabilityGrade;
+import br.com.beyondtime.telemetry.service.SusScoreCalculator;
+import org.junit.jupiter.api.Test;
+
+import java.math.BigDecimal;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+class SusScoreCalculatorTest {
+
+    @Test
+    void shouldCalculateMaximumScore100WhenOddsAre5AndEvensAre1() {
+        BigDecimal score = SusScoreCalculator.calculate(5, 1, 5, 1, 5, 1, 5, 1, 5, 1);
+        assertThat(score).isEqualByComparingTo("100.00");
+        assertThat(SusScoreCalculator.classify(score)).isEqualTo(SusUsabilityGrade.EXCELENTE);
+        assertThat(SusScoreCalculator.meetsFocusGroupTarget(score)).isTrue();
+    }
+
+    @Test
+    void shouldCalculateMinimumScore0WhenOddsAre1AndEvensAre5() {
+        BigDecimal score = SusScoreCalculator.calculate(1, 5, 1, 5, 1, 5, 1, 5, 1, 5);
+        assertThat(score).isEqualByComparingTo("0.00");
+        assertThat(SusScoreCalculator.classify(score)).isEqualTo(SusUsabilityGrade.CRITICO);
+        assertThat(SusScoreCalculator.meetsFocusGroupTarget(score)).isFalse();
+    }
+
+    @Test
+    void shouldCalculateNeutralScore50WhenAllAnswersAre3OrAllAnswersAre5() {
+        assertThat(SusScoreCalculator.calculate(3, 3, 3, 3, 3, 3, 3, 3, 3, 3))
+                .isEqualByComparingTo("50.00");
+        assertThat(SusScoreCalculator.calculate(5, 5, 5, 5, 5, 5, 5, 5, 5, 5))
+                .isEqualByComparingTo("50.00");
+    }
+
+    @Test
+    void shouldEnforceStrictAbove85TargetForFocusGroup() {
+        // 34 * 2.5 = 85.00 (no limite, ainda não > 85)
+        BigDecimal exact85 = SusScoreCalculator.calculate(5, 2, 5, 2, 4, 2, 5, 2, 4, 1);
+        assertThat(exact85).isEqualByComparingTo("85.00");
+        assertThat(SusScoreCalculator.meetsFocusGroupTarget(exact85)).isFalse();
+        assertThat(SusScoreCalculator.classify(exact85)).isEqualTo(SusUsabilityGrade.EXCELENTE);
+
+        // 35 * 2.5 = 87.50 (> 85 — meta atingida)
+        BigDecimal score875 = SusScoreCalculator.calculate(5, 2, 5, 2, 5, 2, 5, 2, 4, 1);
+        assertThat(score875).isEqualByComparingTo("87.50");
+        assertThat(SusScoreCalculator.meetsFocusGroupTarget(score875)).isTrue();
+    }
+
+    @Test
+    void shouldRejectOutOfRangeAnswer() {
+        assertThatThrownBy(() -> SusScoreCalculator.calculate(6, 1, 5, 1, 5, 1, 5, 1, 5, 1))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> SusScoreCalculator.calculate(5, 0, 5, 1, 5, 1, 5, 1, 5, 1))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+}
