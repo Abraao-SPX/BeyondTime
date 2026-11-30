@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import {
   Alert,
+  KeyboardAvoidingView,
   Linking,
   Modal,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -20,6 +22,7 @@ import {
   SunIcon,
 } from '../components/Icons';
 import { HOBBIES_CATALOG } from '../constants/hobbiesTaxonomy';
+import { ApiError } from '../services/authService';
 import { SUPPORT_EMAIL, TOUCH_TARGET_MIN } from '../theme/theme';
 import { useTheme } from '../theme/ThemeContext';
 import type { OnboardingData } from '../types/onboarding';
@@ -28,6 +31,7 @@ import type { BlockedContactMobile } from '../types/social';
 interface HomePlaceholderScreenProps {
   userData: OnboardingData;
   isSocialAccount?: boolean;
+  requiresPasswordForDelete?: boolean;
   blockedContacts?: BlockedContactMobile[];
   onUnblockContact?: (id: string) => void;
   onRepeatFacialVerification: () => void;
@@ -40,6 +44,7 @@ const DELETE_COUNTDOWN_SECONDS = 5;
 export function HomePlaceholderScreen({
   userData,
   isSocialAccount = false,
+  requiresPasswordForDelete,
   blockedContacts,
   onUnblockContact,
   onRepeatFacialVerification,
@@ -52,6 +57,10 @@ export function HomePlaceholderScreen({
   const [deleteCountdown, setDeleteCountdown] = useState(DELETE_COUNTDOWN_SECONDS);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [passwordRequiredOverride, setPasswordRequiredOverride] = useState(false);
+
+  const mustProvidePassword =
+    (requiresPasswordForDelete ?? !isSocialAccount) || passwordRequiredOverride;
 
   useEffect(() => {
     if (!showDeleteModal) return;
@@ -65,12 +74,8 @@ export function HomePlaceholderScreen({
         return prev - 1;
       });
     }, 1000);
-    const displayName = userData.fullName.trim() || 'Visitante BeyondTime';
-  const hobbyLabels = userData.selectedHobbies
-    .map((id) => HOBBIES_CATALOG.find((item) => item.id === id)?.label)
-    .filter((label): label is string => Boolean(label));
 
-  return () => clearInterval(timer);
+    return () => clearInterval(timer);
   }, [showDeleteModal]);
 
   const handleOpenSupport = () => {
@@ -84,22 +89,34 @@ export function HomePlaceholderScreen({
 
   const handleConfirmDeleteAccount = async () => {
     if (!onDeleteAccount || isDeleting || deleteCountdown > 0) return;
-    if (!isSocialAccount && !deletePassword.trim()) {
+    if (mustProvidePassword && !deletePassword.trim()) {
       setDeleteError('Por segurança, digite sua senha atual para confirmar a exclusão.');
       return;
     }
     setDeleteError(null);
     setIsDeleting(true);
     try {
-      await onDeleteAccount(isSocialAccount ? undefined : deletePassword);
+      await onDeleteAccount(mustProvidePassword ? deletePassword : undefined);
       setShowDeleteModal(false);
       setDeletePassword('');
+      setPasswordRequiredOverride(false);
     } catch (err: unknown) {
-      setDeleteError(
-        err instanceof Error
-          ? err.message
-          : 'Não foi possível excluir sua conta agora. Tente novamente.'
-      );
+      if (err instanceof ApiError && err.code === 'INVALID_PASSWORD_FOR_DELETION') {
+        if (!mustProvidePassword) {
+          setPasswordRequiredOverride(true);
+          setDeleteError(
+            'Esta conta possui uma senha cadastrada. Por segurança, informe sua senha atual abaixo para confirmar a exclusão.'
+          );
+        } else {
+          setDeleteError(err.message || 'Senha incorreta. Confira sua senha atual e tente novamente.');
+        }
+      } else {
+        setDeleteError(
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível excluir sua conta agora. Tente novamente.'
+        );
+      }
     } finally {
       setIsDeleting(false);
     }
@@ -317,6 +334,7 @@ export function HomePlaceholderScreen({
               onPress={() => {
                 setDeletePassword('');
                 setDeleteError(null);
+                setPasswordRequiredOverride(false);
                 setShowDeleteModal(true);
               }}
             />
@@ -333,104 +351,119 @@ export function HomePlaceholderScreen({
         transparent
         animationType="fade"
         onRequestClose={() => {
-          if (!isDeleting) setShowDeleteModal(false);
+          if (!isDeleting) {
+            setShowDeleteModal(false);
+            setPasswordRequiredOverride(false);
+          }
         }}
       >
-        <View
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
           style={{
             flex: 1,
             backgroundColor: 'rgba(0,0,0,0.65)',
-            justifyContent: 'center',
-            padding: 20,
           }}
         >
-          <View
-            style={{
-              backgroundColor: palette.surface,
-              borderRadius: 18,
+          <ScrollView
+            contentContainerStyle={{
+              flexGrow: 1,
+              justifyContent: 'center',
               padding: 20,
-              borderWidth: 1,
-              borderColor: palette.border,
-              gap: 14,
             }}
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
           >
-            <Text style={{ color: palette.textPrimary, fontSize: fs(20), fontWeight: '700' }}>
-              Excluir conta definitivamente?
-            </Text>
-            <Text style={{ color: palette.textSecondary, fontSize: fs(15), lineHeight: fs(22) }}>
-              Esta ação apaga seu perfil, conversas, fotos e dados pessoais de forma permanente e não pode ser desfeita.
-            </Text>
+            <View
+              style={{
+                backgroundColor: palette.surface,
+                borderRadius: 18,
+                padding: 20,
+                borderWidth: 1,
+                borderColor: palette.border,
+                gap: 14,
+              }}
+            >
+              <Text style={{ color: palette.textPrimary, fontSize: fs(20), fontWeight: '700' }}>
+                Excluir conta definitivamente?
+              </Text>
+              <Text style={{ color: palette.textSecondary, fontSize: fs(15), lineHeight: fs(22) }}>
+                Esta ação apaga seu perfil, conversas, fotos e dados pessoais de forma permanente e não pode ser desfeita.
+              </Text>
 
-            {isSocialAccount ? (
-              <View
-                style={{
-                  backgroundColor: palette.primarySoft,
-                  borderColor: palette.border,
-                  borderWidth: 1,
-                  borderRadius: 12,
-                  padding: 12,
-                }}
-              >
-                <Text
+              {!mustProvidePassword ? (
+                <View
                   style={{
-                    color: palette.textPrimary,
-                    fontSize: fs(15),
-                    lineHeight: fs(22),
+                    backgroundColor: palette.primarySoft,
+                    borderColor: palette.border,
+                    borderWidth: 1,
+                    borderRadius: 12,
+                    padding: 12,
                   }}
                 >
-                  Contas conectadas via Google ou Facebook não exigem senha. Aguarde a contagem de
-                  segurança e toque no botão abaixo para confirmar.
-                </Text>
-              </View>
-            ) : (
-              <TextInput
-                value={deletePassword}
-                onChangeText={(t) => {
-                  setDeletePassword(t);
-                  setDeleteError(null);
-                }}
-                secureTextEntry
-                maxLength={72}
-                placeholder="Digite sua senha atual para confirmar"
-                placeholderTextColor={palette.textMuted}
-                accessibilityLabel="Senha atual para confirmar exclusão da conta"
-                style={{
-                  minHeight: TOUCH_TARGET_MIN,
-                  borderWidth: 1.5,
-                  borderColor: palette.borderStrong,
-                  borderRadius: 12,
-                  paddingHorizontal: 14,
-                  color: palette.textPrimary,
-                  backgroundColor: palette.background,
-                  fontSize: fs(16),
+                  <Text
+                    style={{
+                      color: palette.textPrimary,
+                      fontSize: fs(15),
+                      lineHeight: fs(22),
+                    }}
+                  >
+                    Contas conectadas via Google ou Facebook não exigem senha. Aguarde a contagem de
+                    segurança e toque no botão abaixo para confirmar.
+                  </Text>
+                </View>
+              ) : (
+                <TextInput
+                  value={deletePassword}
+                  onChangeText={(t) => {
+                    setDeletePassword(t);
+                    setDeleteError(null);
+                  }}
+                  secureTextEntry
+                  maxLength={72}
+                  placeholder="Digite sua senha atual para confirmar"
+                  placeholderTextColor={palette.textMuted}
+                  accessibilityLabel="Senha atual para confirmar exclusão da conta"
+                  style={{
+                    minHeight: TOUCH_TARGET_MIN,
+                    borderWidth: 1.5,
+                    borderColor: palette.borderStrong,
+                    borderRadius: 12,
+                    paddingHorizontal: 14,
+                    color: palette.textPrimary,
+                    backgroundColor: palette.background,
+                    fontSize: fs(16),
+                  }}
+                />
+              )}
+
+              {deleteError ? (
+                <Text style={{ color: palette.errorText, fontSize: fs(14) }}>{deleteError}</Text>
+              ) : null}
+
+              <AccessibleButton
+                label="Cancelar e manter minha conta"
+                variant="primary"
+                disabled={isDeleting}
+                onPress={() => {
+                  setShowDeleteModal(false);
+                  setPasswordRequiredOverride(false);
                 }}
               />
-            )}
 
-            {deleteError ? (
-              <Text style={{ color: palette.errorText, fontSize: fs(14) }}>{deleteError}</Text>
-            ) : null}
-
-            <AccessibleButton
-              label="Cancelar e manter minha conta"
-              variant="primary"
-              disabled={isDeleting}
-              onPress={() => setShowDeleteModal(false)}
-            />
-
-            <AccessibleButton
-              label={
-                deleteCountdown > 0
-                  ? `Aguarde ${deleteCountdown}s para confirmar exclusão`
-                  : 'Confirmar exclusão definitiva'
-              }
-              variant="outline"
-              loading={isDeleting}
-              disabled={deleteCountdown > 0 || isDeleting}
-              onPress={() => void handleConfirmDeleteAccount()}
-            />
-          </View>
-        </View>
+              <AccessibleButton
+                label={
+                  deleteCountdown > 0
+                    ? `Aguarde ${deleteCountdown}s para confirmar exclusão`
+                    : 'Confirmar exclusão definitiva'
+                }
+                variant="outline"
+                loading={isDeleting}
+                disabled={deleteCountdown > 0 || isDeleting}
+                onPress={() => void handleConfirmDeleteAccount()}
+              />
+            </View>
+          </ScrollView>
+        </KeyboardAvoidingView>
       </Modal>
     </View>
   );

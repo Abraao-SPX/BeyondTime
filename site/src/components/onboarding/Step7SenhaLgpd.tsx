@@ -14,6 +14,7 @@ interface Step7SenhaLgpdProps {
   isCompleted: boolean;
   isSubmitting?: boolean;
   isSocialAccount?: boolean;
+  skipPasswordFields?: boolean;
   isEditMode?: boolean;
   socialProvider?: SocialProvider | null;
   authSession?: AuthSession | null;
@@ -32,6 +33,7 @@ export function Step7SenhaLgpd({
   isCompleted,
   isSubmitting = false,
   isSocialAccount = false,
+  skipPasswordFields,
   isEditMode = false,
   socialProvider = null,
   authSession = null,
@@ -44,6 +46,7 @@ export function Step7SenhaLgpd({
   onEditProfile,
   onFinishToLogin,
 }: Step7SenhaLgpdProps) {
+  const shouldSkipPassword = skipPasswordFields ?? isSocialAccount;
   const [formError, setFormError] = useState<string | null>(null);
   const [showQrModal, setShowQrModal] = useState(false);
   const hasAutoOpenedQrRef = useRef(false);
@@ -70,7 +73,7 @@ export function Step7SenhaLgpd({
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
-    if (!isEditMode && !isSocialAccount) {
+    if (!isEditMode && !shouldSkipPassword) {
       const passwordError = validatePasswordMatch(
         formData.password,
         formData.confirmPassword
@@ -219,14 +222,18 @@ export function Step7SenhaLgpd({
           ? 'Revisar e salvar alterações'
           : isSocialAccount
             ? 'Conclua seu cadastro 50+'
-            : 'Crie sua senha de acesso'}
+            : shouldSkipPassword
+              ? 'Conclua seu perfil 50+'
+              : 'Crie sua senha de acesso'}
       </h1>
       <p className="auth-card__subtitle">
         {isEditMode
           ? 'Confira o aceite de privacidade e clique abaixo para atualizar seu perfil, foto e hobbies no servidor.'
           : isSocialAccount
             ? `Confirme o aceite dos termos para finalizar seu cadastro seguro via ${socialProvider || 'conta social'} no BeyondTime.`
-            : 'Escolha uma senha segura para proteger sua conta.'}
+            : shouldSkipPassword
+              ? 'Sua conta e senha já estão configuradas. Confirme o aceite dos termos abaixo para salvar seu perfil no BeyondTime.'
+              : 'Escolha uma senha segura para proteger sua conta.'}
       </p>
 
       <form className="auth-form" onSubmit={handleSubmit} noValidate>
@@ -236,7 +243,7 @@ export function Step7SenhaLgpd({
           </div>
         )}
 
-        {!isEditMode && !isSocialAccount && (
+        {!isEditMode && !shouldSkipPassword && (
           <>
             <div className="form-group">
               <label className="form-label" htmlFor="step7-password">

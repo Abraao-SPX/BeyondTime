@@ -14,7 +14,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  SafeAreaView,
   ScrollView,
   StyleSheet,
   Text,
@@ -22,14 +21,18 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { CameraView, useCameraPermissions, useMicrophonePermissions } from 'expo-camera';
+import { BIOMETRIA_API_URL } from '../config/env';
 import {
+  fetchMyBiometricEnrollmentStatus,
+  submitMyBiometricVideo,
   verifyMyBiometrics,
   type AuthSession,
   type VerifyBiometricsResponse,
 } from '../services/authService';
 
-const DEFAULT_API_URL = process.env.EXPO_PUBLIC_BIOMETRIA_API_URL || 'http://10.0.2.2:8000';
+const DEFAULT_API_URL = BIOMETRIA_API_URL;
 const REQUEST_TIMEOUT_MS = 30000;
 
 const COLOR_MAP: Record<string, string> = {
@@ -114,8 +117,27 @@ export default function FaceCaptureScreen({
     if (micPermission && !micPermission.granted) requestMicPermission();
   }, [cameraPermission, micPermission]);
 
+  // SEC-CRIT-01: Consulta via backend Java se o usuário já possui biometria cadastrada
+  useEffect(() => {
+    let cancelled = false;
+    if (!session?.accessToken) return;
+    fetchMyBiometricEnrollmentStatus(session)
+      .then((enrolled) => {
+        if (!cancelled) {
+          setMode(enrolled ? 'VERIFY' : 'REGISTER');
+        }
+      })
+      .catch(() => {
+        // Mantém defaultMode se não for possível consultar previamente
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [session?.accessToken]);
+
   const canStart =
-    userId.trim().length > 0 && (mode === 'VERIFY' || firstName.trim().length > 0);
+    Boolean(session?.accessToken) ||
+    (userId.trim().length > 0 && (mode === 'VERIFY' || firstName.trim().length > 0));
 
   const goBack = () => {
     setStage('START');
@@ -138,21 +160,22 @@ export default function FaceCaptureScreen({
     setResult(null);
 
     try {
-      // 1. Desafio dinâmico (cores + token de sessão)
+      // 1. Desafio dinâmico (cores + token de sessão — endpoint público /biometrics/challenge)
       setStatusMessage('Preparando o teste...');
       const chRes = await fetchWithTimeout(`${baseUrl}/challenge`);
       if (!chRes.ok) throw new Error(`Servidor respondeu HTTP ${chRes.status} no desafio.`);
       const challenge: ChallengeResponse = await chRes.json();
 
-      // 2. Grava o vídeo enquanto a tela pisca as cores do desafio
+      // 2. Grava o vídeo enquanto a tela pisca as cores do desafio (flashes suaves >= 950ms)
       setStatusMessage('Olhe para a tela e não se mexa');
-      const recordPromise = cameraRef.current.recordAsync({ maxDuration: 5 });
-      await sleep(200);
+      const recordPromise = cameraRef.current.recordAsync({ maxDuration: 8 });
+      await sleep(250);
       setFlashColor('#000000');
       await sleep(300);
+      const flashDuration = Math.max(950, challenge.flash_duration_ms || 1050);
       for (const color of challenge.colors) {
         setFlashColor(COLOR_MAP[color] || '#FFFFFF');
-        await sleep(challenge.flash_duration_ms || 500);
+        await sleep(flashDuration);
       }
       setFlashColor('#000000');
       await sleep(400);
@@ -163,10 +186,41 @@ export default function FaceCaptureScreen({
 
       if (!video?.uri) throw new Error('A câmera não conseguiu gravar o vídeo.');
 
-      // 3. Envia para cadastro ou verificação
+      // 3. Envia o vídeo de prova de vida
       setStage('PROCESSING');
-      setStatusMessage(mode === 'REGISTER' ? 'Cadastrando seu rosto...' : 'Conferindo sua identidade...');
+      setStatusMessage(
+        mode === 'REGISTER'
+          ? 'Cadastrando seu rosto e validando prova de vida...'
+          : 'Conferindo sua identidade e validando prova de vida...'
+      );
 
+      // SEC-CRIT-01: Fluxo autenticado passa exclusivamente pelo backend Java (/api/v1/profiles/me/biometrics/submit-video),
+      // que extrai o userId do Bearer JWT, envia ao Python com X-Internal-Api-Key e já concede o Selo 50+.
+      if (session?.accessToken) {
+        const grantedBadge = await submitMyBiometricVideo(session, {
+          videoUri: video.uri,
+          expectedColors: challenge.colors.join(','),
+          sessionToken: challenge.session_token,
+        });
+
+        setBadgeGrantResult(grantedBadge);
+        const mappedResult: BiometriaResult = {
+          success: grantedBadge.verifiedBadge50plus,
+          verified: grantedBadge.verifiedBadge50plus,
+          is_live: grantedBadge.livenessPassed,
+          distance: grantedBadge.similarityDistance ?? undefined,
+          status: grantedBadge.verificationStatus,
+        };
+        setResult(mappedResult);
+        setStage('RESULT');
+
+        if (grantedBadge.verifiedBadge50plus && onVerified) {
+          onVerified(video.uri, grantedBadge);
+        }
+        return;
+      }
+
+      // Fallback legado apenas para testes locais sem sessão autenticada
       const form = new FormData();
       form.append('expected_colors', challenge.colors.join(','));
       form.append('session_token', challenge.session_token);
@@ -190,26 +244,17 @@ export default function FaceCaptureScreen({
       }
 
       const approvedByPython = mode === 'REGISTER' ? !!data.success : !!data.verified;
-      let grantedBadge: VerifyBiometricsResponse | null = null;
-
-      // 4. Se o microsserviço aprovou e emitiu jwt_token, envia ao backend Java (RF11) para conceder o Selo 50+
-      if (approvedByPython && data.jwt_token && session?.accessToken) {
-        setStatusMessage('Confirmando Selo de Verificado 50+ no servidor...');
-        grantedBadge = await verifyMyBiometrics(session, data.jwt_token);
-        setBadgeGrantResult(grantedBadge);
-      }
-
       setResult(data);
       setStage('RESULT');
 
-      if (approvedByPython && onVerified && (!session?.accessToken || grantedBadge?.verifiedBadge50plus)) {
-        onVerified(video.uri, grantedBadge ?? data);
+      if (approvedByPython && onVerified) {
+        onVerified(video.uri, data);
       }
     } catch (err: any) {
       const raw = err?.message || '';
       const msg =
         err?.name === 'AbortError' || raw.includes('Network request failed')
-          ? `Não foi possível falar com o servidor (${baseUrl}). Confira o endereço em "Configurar servidor".`
+          ? `Não foi possível falar com o servidor (${baseUrl}). Confira sua conexão com a internet.`
           : raw || 'Falha inesperada no teste.';
       fail(msg);
     }

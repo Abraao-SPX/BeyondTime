@@ -7,20 +7,15 @@
 import * as FileSystem from 'expo-file-system';
 import * as ImageManipulator from 'expo-image-manipulator';
 import { Platform } from 'react-native';
+import { API_BASE_URL } from '../config/env';
+import { refreshSessionWithLock, type AuthSession } from './authService';
 
 export interface AvatarUploadResponse {
   avatar: string;
   avatarUrl: string;
 }
 
-const API_BASE_URL = (process.env.EXPO_PUBLIC_API_BASE_URL || '').replace(/\/+$/, '');
 const AVATAR_UPLOAD_TIMEOUT_MS = 20000;
-
-function resolveApiBaseUrl(): string {
-  if (API_BASE_URL) return API_BASE_URL;
-  if (__DEV__) return 'http://localhost:8080';
-  throw new Error('Endereço do servidor BeyondTime não configurado neste aplicativo.');
-}
 
 function inferMimeType(uri: string, explicitMimeType?: string): { mime: string; ext: string } {
   const lower = (explicitMimeType || uri).toLowerCase();
@@ -29,58 +24,134 @@ function inferMimeType(uri: string, explicitMimeType?: string): { mime: string; 
   return { mime: 'image/jpeg', ext: 'jpg' };
 }
 
+function getCaseInsensitiveHeader(
+  headers: Record<string, string> | undefined,
+  headerName: string
+): string | undefined {
+  if (!headers) return undefined;
+  const target = headerName.toLowerCase();
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === target) {
+      return value;
+    }
+  }
+  return undefined;
+}
+
 export async function uploadPreResizedAvatar(
-  token: string,
+  tokenOrSession: string | AuthSession,
   localImageUri: string,
   explicitMimeType?: string
 ): Promise<AvatarUploadResponse> {
-  const baseUrl = resolveApiBaseUrl();
+  const session = typeof tokenOrSession === 'string' ? null : tokenOrSession;
+  let activeAccessToken =
+    typeof tokenOrSession === 'string' ? tokenOrSession : tokenOrSession.accessToken;
+
   let uploadUri = localImageUri;
   let mimeInfo = inferMimeType(localImageUri, explicitMimeType);
+  let downloadedTempUri: string | null = null;
   let manipulatedTempUri: string | null = null;
 
-  // Pré-redução real (<= 600px JPEG) removendo metadados pesados antes do upload (AUD-036)
-  if (Platform.OS !== 'web') {
-    try {
-      const manipulated = await ImageManipulator.manipulateAsync(
-        localImageUri,
-        [{ resize: { width: 600 } }],
-        { compress: 0.82, format: ImageManipulator.SaveFormat.JPEG }
-      );
-      uploadUri = manipulated.uri;
-      manipulatedTempUri = manipulated.uri !== localImageUri ? manipulated.uri : null;
-      mimeInfo = { mime: 'image/jpeg', ext: 'jpg' };
-    } catch {
-      // Se o manipulador falhar, envia o arquivo original com o MIME inferido
-    }
-  }
-
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), AVATAR_UPLOAD_TIMEOUT_MS);
-
   try {
-    const formData = new FormData();
-    if (Platform.OS === 'web') {
-      const blobRes = await fetch(uploadUri);
-      const blob = await blobRes.blob();
-      formData.append('file', blob, `avatar.${mimeInfo.ext}`);
-    } else {
-      formData.append('file', {
-        uri: uploadUri,
-        name: `avatar.${mimeInfo.ext}`,
-        type: mimeInfo.mime,
-      } as unknown as Blob);
+    // Se vier de provedor social (ex.: foto do Google https://lh3.googleusercontent.com/...),
+    // baixa para o cache local primeiro porque Android OkHttp FormData e ImageManipulator exigem file:// (MOB-08)
+    if (Platform.OS !== 'web' && /^https?:\/\//i.test(localImageUri.trim())) {
+      if (!FileSystem.cacheDirectory) {
+        throw new Error(
+          'Não foi possível preparar o armazenamento temporário para sua foto do perfil social. Você pode escolher uma foto da galeria depois.'
+        );
+      }
+
+      const targetCacheUri = `${FileSystem.cacheDirectory}social-avatar-${Date.now()}.jpg`;
+      downloadedTempUri = targetCacheUri;
+
+      let downloadRes: FileSystem.FileSystemDownloadResult;
+      try {
+        downloadRes = await FileSystem.downloadAsync(localImageUri.trim(), targetCacheUri);
+      } catch {
+        throw new Error(
+          'Não foi possível baixar sua foto do perfil social agora. Você pode escolher uma foto da galeria depois.'
+        );
+      }
+
+      if (downloadRes.status < 200 || downloadRes.status >= 300 || !downloadRes.uri) {
+        throw new Error(
+          'Não foi possível baixar sua foto do perfil social agora. Você pode escolher uma foto da galeria depois.'
+        );
+      }
+
+      const contentType = getCaseInsensitiveHeader(downloadRes.headers, 'content-type')
+        ?.split(';')[0]
+        ?.trim()
+        .toLowerCase();
+
+      if (contentType && (contentType.includes('text/html') || !contentType.startsWith('image/'))) {
+        throw new Error(
+          'A foto do seu perfil social não pôde ser validada como imagem. Você pode escolher uma foto da galeria depois.'
+        );
+      }
+
+      uploadUri = downloadRes.uri;
+      downloadedTempUri = downloadRes.uri;
+      mimeInfo = inferMimeType(downloadRes.uri, contentType || 'image/jpeg');
     }
 
-    const response = await fetch(`${baseUrl}/api/v1/profiles/me/avatar`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: 'application/json',
-      },
-      body: formData,
-      signal: controller.signal,
-    });
+    // Pré-redução real (<= 600px JPEG) removendo metadados pesados antes do upload (AUD-036)
+    if (Platform.OS !== 'web') {
+      try {
+        const manipulated = await ImageManipulator.manipulateAsync(
+          uploadUri,
+          [{ resize: { width: 600 } }],
+          { compress: 0.82, format: ImageManipulator.SaveFormat.JPEG }
+        );
+        manipulatedTempUri = manipulated.uri !== uploadUri ? manipulated.uri : null;
+        uploadUri = manipulated.uri;
+        mimeInfo = { mime: 'image/jpeg', ext: 'jpg' };
+      } catch {
+        // Se o manipulador falhar, envia o arquivo local com o MIME inferido
+      }
+    }
+
+    const executeUpload = async (token: string): Promise<Response> => {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), AVATAR_UPLOAD_TIMEOUT_MS);
+
+      try {
+        const formData = new FormData();
+        if (Platform.OS === 'web') {
+          const blobRes = await fetch(uploadUri);
+          const blob = await blobRes.blob();
+          formData.append('file', blob, `avatar.${mimeInfo.ext}`);
+        } else {
+          formData.append('file', {
+            uri: uploadUri,
+            name: `avatar.${mimeInfo.ext}`,
+            type: mimeInfo.mime,
+          } as unknown as Blob);
+        }
+
+        return await fetch(`${API_BASE_URL}/api/v1/profiles/me/avatar`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            Accept: 'application/json',
+          },
+          body: formData,
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timeoutId);
+      }
+    };
+
+    let response = await executeUpload(activeAccessToken);
+    if (response.status === 401 && session?.refreshToken) {
+      const refreshed = await refreshSessionWithLock(session);
+      if (refreshed?.accessToken) {
+        activeAccessToken = refreshed.accessToken;
+        response = await executeUpload(activeAccessToken);
+      }
+    }
 
     if (!response.ok) {
       const errorData = (await response.json().catch(() => ({}))) as { detail?: string };
@@ -106,9 +177,11 @@ export async function uploadPreResizedAvatar(
       ? err
       : new Error('Não foi possível enviar sua foto de perfil agora.');
   } finally {
-    clearTimeout(timeoutId);
     if (manipulatedTempUri) {
       void FileSystem.deleteAsync(manipulatedTempUri, { idempotent: true }).catch(() => undefined);
+    }
+    if (downloadedTempUri) {
+      void FileSystem.deleteAsync(downloadedTempUri, { idempotent: true }).catch(() => undefined);
     }
   }
 }

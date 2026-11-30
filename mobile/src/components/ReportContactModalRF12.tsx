@@ -14,26 +14,25 @@ import { TOUCH_TARGET_MIN } from '../theme/theme';
 import { useTheme } from '../theme/ThemeContext';
 import type { ModerationReasonCode } from '../types/social';
 import { ShieldAlertIcon } from './Icons';
+import {
+  buildReportConfirmLabel,
+  canSubmitReport,
+  REPORT_CONFIRM_DELAY_SECONDS,
+  REPORT_DESCRIPTION_MAX_LENGTH,
+  REPORT_REASONS,
+  sanitizeReportDescription,
+  tickReportCountdown,
+} from './reportModalHelpers';
 
 interface ReportContactModalRF12Props {
   visible: boolean;
   contactName: string;
   defaultReasonCode?: ModerationReasonCode;
   isSubmitting?: boolean;
+  errorMessage?: string | null;
   onConfirm: (reasonCode: ModerationReasonCode, description?: string) => void;
   onCancel: () => void;
 }
-
-const REPORT_REASONS: ReadonlyArray<{ code: ModerationReasonCode; label: string }> = [
-  { code: 'MONEY_OR_PIX_REQUEST', label: 'Pedido de dinheiro, Pix, códigos ou suspeita de golpe' },
-  { code: 'FAKE_PROFILE', label: 'Perfil falso ou se passando por outra pessoa' },
-  { code: 'HARASSMENT', label: 'Ameaça, pressão emocional ou desrespeito' },
-  { code: 'SPAM', label: 'Links suspeitos ou insistência para sair do aplicativo' },
-  { code: 'INAPPROPRIATE_CONTENT', label: 'Conteúdo inadequado ou ofensivo' },
-  { code: 'OTHER', label: 'Outro motivo de segurança' },
-];
-
-const REPORT_CONFIRM_DELAY_SECONDS = 3;
 
 /**
  * Modal de Denúncia Rápida e Moderação Preventiva (RF-12 + RF-06 UX Defensiva 50+):
@@ -46,6 +45,7 @@ export function ReportContactModalRF12({
   contactName,
   defaultReasonCode = 'MONEY_OR_PIX_REQUEST',
   isSubmitting = false,
+  errorMessage = null,
   onConfirm,
   onCancel,
 }: ReportContactModalRF12Props) {
@@ -65,12 +65,12 @@ export function ReportContactModalRF12({
   useEffect(() => {
     if (!visible || secondsLeft <= 0) return;
     const timer = setTimeout(() => {
-      setSecondsLeft((prev) => Math.max(0, prev - 1));
+      setSecondsLeft((prev) => tickReportCountdown(prev));
     }, 1000);
     return () => clearTimeout(timer);
   }, [visible, secondsLeft]);
 
-  const confirmDisabled = secondsLeft > 0 || isSubmitting;
+  const confirmDisabled = !canSubmitReport(secondsLeft, isSubmitting);
 
   return (
     <Modal
@@ -179,7 +179,7 @@ export function ReportContactModalRF12({
                 onChangeText={setDescription}
                 multiline
                 numberOfLines={3}
-                maxLength={500}
+                maxLength={REPORT_DESCRIPTION_MAX_LENGTH}
                 placeholder="Ex.: pediu transferência via Pix ou código do celular."
                 placeholderTextColor={palette.textMuted}
                 accessibilityLabel="Detalhes adicionais da denúncia (opcional)"
@@ -194,9 +194,23 @@ export function ReportContactModalRF12({
                 ]}
               />
               <Text style={[styles.charCount, { color: palette.textMuted, fontSize: fs(12) }]}>
-                {description.length}/500
+                {description.length}/{REPORT_DESCRIPTION_MAX_LENGTH}
               </Text>
             </View>
+
+            {errorMessage ? (
+              <View
+                accessibilityRole="alert"
+                style={[
+                  styles.errorBox,
+                  { backgroundColor: palette.errorBg, borderColor: palette.errorText },
+                ]}
+              >
+                <Text style={[styles.errorText, { color: palette.errorText, fontSize: fs(14) }]}>
+                  {errorMessage}
+                </Text>
+              </View>
+            ) : null}
 
             <View style={styles.actions}>
               <TouchableOpacity
@@ -221,7 +235,7 @@ export function ReportContactModalRF12({
               <TouchableOpacity
                 onPress={() => {
                   if (confirmDisabled) return;
-                  onConfirm(selectedReason, description.trim() || undefined);
+                  onConfirm(selectedReason, sanitizeReportDescription(description));
                 }}
                 disabled={confirmDisabled}
                 activeOpacity={0.82}
@@ -244,11 +258,7 @@ export function ReportContactModalRF12({
                 ]}
               >
                 <Text style={[styles.confirmBtnText, { fontSize: fs(16) }]}>
-                  {isSubmitting
-                    ? 'Registrando denúncia...'
-                    : secondsLeft > 0
-                      ? `Aguarde ${secondsLeft}s para confirmar...`
-                      : 'Confirmar denúncia e bloquear'}
+                  {buildReportConfirmLabel(secondsLeft, isSubmitting)}
                 </Text>
               </TouchableOpacity>
             </View>
@@ -349,6 +359,16 @@ const styles = StyleSheet.create({
   },
   charCount: {
     textAlign: 'right',
+  },
+  errorBox: {
+    borderRadius: 12,
+    borderWidth: 1.5,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  errorText: {
+    fontWeight: '600',
+    lineHeight: 20,
   },
   actions: {
     gap: 10,

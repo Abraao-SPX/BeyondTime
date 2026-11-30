@@ -7,7 +7,12 @@
 import { Client, type IMessage } from '@stomp/stompjs';
 import * as FileSystem from 'expo-file-system';
 import { Platform } from 'react-native';
-import { ApiError, refreshSession, type AuthSession } from './authService';
+import {
+  ApiError,
+  refreshSessionWithLock,
+  type AuthSession,
+} from './authService';
+import { API_BASE_URL, resolveApiAssetUrl } from '../config/env';
 import {
   base64ToBytes,
   bytesToBase64,
@@ -26,19 +31,7 @@ import type {
   SendMessageOptions,
 } from '../types/social';
 
-export const API_BASE_URL = (
-  process.env.EXPO_PUBLIC_API_BASE_URL || 'http://localhost:8080'
-).replace(/\/+$/, '');
-
-export function resolveApiAssetUrl(url?: string | null): string {
-  if (!url || !url.trim()) return '';
-  const trimmed = url.trim();
-  if (/^https?:\/\//i.test(trimmed) || trimmed.startsWith('data:')) {
-    return trimmed;
-  }
-  const normalizedPath = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
-  return `${API_BASE_URL}${normalizedPath}`;
-}
+export { API_BASE_URL, resolveApiAssetUrl };
 
 export function getWebSocketChatUrl(): string {
   const wsBase = API_BASE_URL.replace(/^https:/i, 'wss:').replace(/^http:/i, 'ws:');
@@ -251,26 +244,6 @@ interface ProblemDetailPayload {
   errors?: Record<string, string>;
 }
 
-let inFlightRefreshPromise: Promise<AuthSession | null> | null = null;
-
-async function tryRefreshAuthSession(session: AuthSession): Promise<AuthSession | null> {
-  if (!session.refreshToken) return null;
-  if (!inFlightRefreshPromise) {
-    inFlightRefreshPromise = refreshSession(session.refreshToken)
-      .then((refreshed) => {
-        session.accessToken = refreshed.accessToken;
-        session.refreshToken = refreshed.refreshToken;
-        session.expiresInSeconds = refreshed.expiresInSeconds;
-        return refreshed;
-      })
-      .catch(() => null)
-      .finally(() => {
-        inFlightRefreshPromise = null;
-      });
-  }
-  return inFlightRefreshPromise;
-}
-
 async function fetchWithAutoRefresh(
   session: AuthSession,
   path: string,
@@ -290,7 +263,7 @@ async function fetchWithAutoRefresh(
 
   let response = await execute(session.accessToken);
   if (response.status === 401 && session.refreshToken) {
-    const refreshed = await tryRefreshAuthSession(session);
+    const refreshed = await refreshSessionWithLock(session);
     if (refreshed?.accessToken) {
       response = await execute(refreshed.accessToken);
     }
