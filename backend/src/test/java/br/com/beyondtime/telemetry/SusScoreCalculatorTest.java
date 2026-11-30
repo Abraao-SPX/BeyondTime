@@ -50,6 +50,14 @@ class SusScoreCalculatorTest {
     }
 
     @Test
+    void shouldClassifyAllUsabilityGradesAccurately() {
+        assertThat(SusScoreCalculator.classify(new BigDecimal("85.00"))).isEqualTo(SusUsabilityGrade.EXCELENTE);
+        assertThat(SusScoreCalculator.classify(new BigDecimal("72.50"))).isEqualTo(SusUsabilityGrade.BOM);
+        assertThat(SusScoreCalculator.classify(new BigDecimal("52.50"))).isEqualTo(SusUsabilityGrade.REGULAR);
+        assertThat(SusScoreCalculator.classify(new BigDecimal("50.00"))).isEqualTo(SusUsabilityGrade.CRITICO);
+    }
+
+    @Test
     void shouldRejectOutOfRangeAnswer() {
         assertThatThrownBy(() -> SusScoreCalculator.calculate(6, 1, 5, 1, 5, 1, 5, 1, 5, 1))
                 .isInstanceOf(IllegalArgumentException.class);

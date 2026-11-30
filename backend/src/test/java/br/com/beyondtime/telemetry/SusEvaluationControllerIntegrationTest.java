@@ -1,6 +1,7 @@
 package br.com.beyondtime.telemetry;
 
 import br.com.beyondtime.auth.dto.AuthResponse;
+import br.com.beyondtime.auth.dto.DeleteAccountRequest;
 import br.com.beyondtime.auth.dto.RegisterRequest;
 import br.com.beyondtime.shared.security.LoginRateLimitFilter;
 import br.com.beyondtime.shared.util.AgeValidator;
@@ -28,6 +29,7 @@ import static org.hamcrest.Matchers.closeTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -167,6 +169,49 @@ class SusEvaluationControllerIntegrationTest {
                         .content(objectMapper.writeValueAsString(xssAttempt)))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code", is("XSS_PAYLOAD_DETECTED")));
+    }
+
+    @Test
+    void shouldUseDefaultsReturnEmptyCohortSummaryAndCleanupOnAccountDeletion() throws Exception {
+        AuthResponse user = registerUser("sus.defaults@beyondtime.com.br", "79995010004", "SenhaSus2026!", 67);
+
+        // Envia sem platform e sem cohort -> deve aplicar defaults WEB e GRUPO_FOCAL_50PLUS_SE
+        SubmitSusEvaluationRequest minimalPayload = new SubmitSusEvaluationRequest(
+                null,
+                "   ",
+                4, 2, 4, 2, 4, 2, 4, 2, 4, 2,
+                "   "
+        );
+
+        mockMvc.perform(post("/api/v1/telemetry/sus")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + user.accessToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(minimalPayload)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.platform", is("WEB")))
+                .andExpect(jsonPath("$.focusGroupCohort", is("GRUPO_FOCAL_50PLUS_SE")))
+                .andExpect(jsonPath("$.susScore", closeTo(75.0, 0.01)))
+                .andExpect(jsonPath("$.usabilityGrade", is("BOM")))
+                .andExpect(jsonPath("$.meetsTargetAbove85", is(false)));
+
+        // Cohort inexistente retorna resumo zerado sem erro
+        mockMvc.perform(get("/api/v1/telemetry/sus/summary")
+                        .param("cohort", "TURMA_INEXISTENTE_2026")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + user.accessToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalResponses", is(0)))
+                .andExpect(jsonPath("$.averageSusScore", closeTo(0.0, 0.01)))
+                .andExpect(jsonPath("$.meetsTargetAbove85", is(false)));
+
+        // Exclusão definitiva de conta (LGPD) deve remover as avaliações SUS do usuário
+        assertThat(susEvaluationRepository.findByUserIdOrderByCreatedAtDesc(user.userId())).hasSize(1);
+        mockMvc.perform(delete("/api/v1/auth/account")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + user.accessToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(new DeleteAccountRequest("SenhaSus2026!", true))))
+                .andExpect(status().isNoContent());
+
+        assertThat(susEvaluationRepository.findByUserIdOrderByCreatedAtDesc(user.userId())).isEmpty();
     }
 
     private AuthResponse registerUser(String email, String phone, String password, int ageYears) throws Exception {
