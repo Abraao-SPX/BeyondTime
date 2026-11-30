@@ -1109,3 +1109,110 @@ export function createChatStompConnection(
     },
   };
 }
+
+
+// ==========================================================================
+// Endpoint RF-10 (BeyondAssistant — Assistente Quebra-Gelo)
+// ==========================================================================
+
+export interface IcebreakerSuggestionDto {
+  text: string;
+  category: string;
+  wordCount: number;
+  safePlaceHint?: string | null;
+}
+
+export interface IcebreakerResponseDto {
+  suggestions: string[];
+  details: IcebreakerSuggestionDto[];
+  sharedHobbies: string[];
+  regionContext: string;
+  source: string;
+  providerModel: string;
+  latencyMs: number;
+}
+
+export async function requestIcebreakerSuggestions(
+  session: AuthSession,
+  payload: { conversationId?: string; targetUserId?: string }
+): Promise<IcebreakerResponseDto> {
+  return authedRequest<IcebreakerResponseDto>(session, '/api/v1/ai/icebreaker', {
+    method: 'POST',
+    body: JSON.stringify({
+      conversationId: payload.conversationId ?? null,
+      targetUserId: payload.targetUserId ?? null,
+    }),
+  });
+}
+
+
+// ==========================================================================
+// Endpoint RF-13 (Portal de Privacidade LGPD — Exportação JSON)
+// ==========================================================================
+
+export interface LgpdExportResponseDto {
+  schemaVersion: string;
+  exportedAt: string;
+  controller: string;
+  legalBasis: string;
+  account: {
+    userId: string;
+    email: string;
+    phone?: string | null;
+    birthDate: string;
+    role: string;
+    status: string;
+    oauthProviders: string[];
+    createdAt: string;
+    updatedAt: string;
+  };
+  profile: {
+    profileId: string;
+    displayName: string;
+    firstName: string;
+    bio?: string | null;
+    city?: string | null;
+    hobbies: string[];
+    intents: string[];
+    verificationStatus: string;
+    verifiedBadge50plus: boolean;
+    verifiedAt?: string | null;
+    hasAvatarPhoto: boolean;
+  } | null;
+  securityAndPrivacy: {
+    activeMatchesCount: number;
+    blockedContactsCount: number;
+    blockedContactDates: string[];
+    moderationReportsFiled: Array<{
+      auditTicketCode: string;
+      reasonCode: string;
+      status: string;
+      preventiveFreezeApplied: boolean;
+      createdAt: string;
+    }>;
+    verificationAttempts: Array<{
+      verificationType?: string | null;
+      status?: string | null;
+      livenessPassed?: boolean | null;
+      createdAt: string;
+    }>;
+    icebreakerRequestsCount: number;
+    hasE2eeChatKeyRegistered: boolean;
+    lgpdRequestsHistory: Array<{
+      requestId: string;
+      requestType: string;
+      status: string;
+      createdAt: string;
+      completedAt?: string | null;
+    }>;
+  };
+  privacyNotes: string[];
+}
+
+export async function fetchLgpdDataExport(
+  session: AuthSession
+): Promise<LgpdExportResponseDto> {
+  return authedRequest<LgpdExportResponseDto>(session, '/api/v1/lgpd/export', {
+    method: 'GET',
+  });
+}

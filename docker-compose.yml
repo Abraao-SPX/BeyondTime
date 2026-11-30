@@ -42,6 +42,12 @@ services:
     volumes:
       # Embeddings (SQLite) e recortes faciais persistidos fora do container
       - biometria_data:/app/storage
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 40s
 
   # ==========================================
   # 2. Inteligência Artificial Anti-Fraude (NLP)
@@ -57,6 +63,12 @@ services:
       ENABLE_API_DOCS: ${ENABLE_API_DOCS:-false}
       ANTIFRAUD_INTERNAL_TOKEN: ${ANTIFRAUD_INTERNAL_TOKEN:-}
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 15s
 
   # ==========================================
   # 3. Backend Principal (Java Spring Boot)
@@ -93,13 +105,19 @@ services:
       BIOMETRIA_INTERNAL_API_KEY: ${BIOMETRIA_INTERNAL_API_KEY:-}
     volumes:
       - avatars_data:/app/uploads
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/api/v1/hobbies > /dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
     depends_on:
       postgres:
         condition: service_healthy
       anjo-da-guarda:
-        condition: service_started
+        condition: service_healthy
       reconhecimento-facial:
-        condition: service_started
+        condition: service_healthy
 
   # ==========================================
   # 4. Site Web & Aplicação React 18 (Nginx)

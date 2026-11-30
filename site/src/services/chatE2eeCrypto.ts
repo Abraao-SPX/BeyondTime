@@ -641,3 +641,92 @@ export async function decryptMediaBytes(
   }
   return null;
 }
+
+
+/**
+ * SEC-CRIT-02 (Zero-Knowledge): Re-cifra o cofre E2EE com um PIN escolhido pelo titular.
+ * O servidor recebe apenas o ciphertext AES-GCM + salt/IV, nunca o PIN em texto claro.
+ */
+export async function protectChatVaultWithPin(
+  session: AuthSession,
+  pin: string
+): Promise<LocalChatKeyPair | null> {
+  const normalizedPin = pin.trim();
+  if (normalizedPin.length < 6) {
+    throw new Error('O PIN de segurança precisa ter pelo menos 6 caracteres.');
+  }
+  if (typeof window === 'undefined' || !window.crypto?.subtle) {
+    return null;
+  }
+
+  const storageKey = `${LOCAL_KEYPAIR_PREFIX}${session.userId}`;
+  let privateKeyJwk: JsonWebKey | null = null;
+  let publicKeyJwkObj: JsonWebKey | null = null;
+
+  const rawStored = readStoredKeyPair(storageKey);
+  if (rawStored) {
+    try {
+      const parsed = JSON.parse(rawStored) as StoredKeyPairJson;
+      privateKeyJwk = parsed.privateKeyJwk;
+      publicKeyJwkObj = parsed.publicKeyJwk;
+    } catch {
+      // tenta restaurar do servidor abaixo
+    }
+  }
+
+  if (!privateKeyJwk) {
+    const existingVault = await fetchMyChatKeyVault(session);
+    if (existingVault) {
+      const unwrapped = await tryUnwrapPrivateKeyJwk(session, existingVault, normalizedPin);
+      if (unwrapped) {
+        privateKeyJwk = unwrapped.privateKeyJwk;
+        publicKeyJwkObj = {
+          kty: 'EC',
+          crv: 'P-256',
+          x: unwrapped.privateKeyJwk.x,
+          y: unwrapped.privateKeyJwk.y,
+          ext: true,
+        };
+      }
+    }
+  }
+
+  if (!privateKeyJwk || !publicKeyJwkObj) {
+    return ensureUserChatKeyPair(session, { customPassphrase: normalizedPin });
+  }
+
+  const wrapped = await wrapPrivateKeyJwk(session, privateKeyJwk, normalizedPin);
+  const saved = await upsertMyChatKeyVault(session, {
+    publicKeyJwk: JSON.stringify(publicKeyJwkObj),
+    ...wrapped,
+    keyAlgorithm: 'ECDH-P256',
+  });
+
+  const privateKey = await window.crypto.subtle.importKey(
+    'jwk',
+    privateKeyJwk,
+    { name: 'ECDH', namedCurve: 'P-256' },
+    true,
+    ['deriveKey']
+  );
+
+  return {
+    publicKeyJwk: saved.publicKeyJwk,
+    privateKey,
+    keyVersion: saved.keyVersion || 1,
+  };
+}
+
+/**
+ * Restaura a chave privada E2EE a partir do cofre do servidor usando o PIN zero-knowledge.
+ */
+export async function unlockChatVaultWithPin(
+  session: AuthSession,
+  pin: string
+): Promise<LocalChatKeyPair | null> {
+  const normalizedPin = pin.trim();
+  if (normalizedPin.length < 6) {
+    throw new Error('Digite o PIN de segurança (mínimo de 6 caracteres).');
+  }
+  return ensureUserChatKeyPair(session, { customPassphrase: normalizedPin });
+}

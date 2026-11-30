@@ -6,6 +6,7 @@ import {
   Modal,
   Platform,
   ScrollView,
+  Share,
   StyleSheet,
   Text,
   TextInput,
@@ -23,6 +24,7 @@ import {
 } from '../components/Icons';
 import { HOBBIES_CATALOG } from '../constants/hobbiesTaxonomy';
 import { ApiError } from '../services/authService';
+import type { LgpdExportResponseDto } from '../services/wave2ApiService';
 import { SUPPORT_EMAIL, TOUCH_TARGET_MIN } from '../theme/theme';
 import { useTheme } from '../theme/ThemeContext';
 import type { OnboardingData } from '../types/onboarding';
@@ -35,6 +37,7 @@ interface HomePlaceholderScreenProps {
   blockedContacts?: BlockedContactMobile[];
   onUnblockContact?: (id: string) => void;
   onRepeatFacialVerification: () => void;
+  onExportLgpdData?: () => Promise<LgpdExportResponseDto | null>;
   onSignOut: () => void;
   onDeleteAccount?: (password?: string) => Promise<void>;
 }
@@ -48,11 +51,25 @@ export function HomePlaceholderScreen({
   blockedContacts,
   onUnblockContact,
   onRepeatFacialVerification,
+  onExportLgpdData,
   onSignOut,
   onDeleteAccount,
 }: HomePlaceholderScreenProps) {
-  const { palette, isDark, toggleTheme, fontScale, cycleFontScale, fs } = useTheme();
+  const {
+    palette,
+    isDark,
+    highContrast,
+    toggleTheme,
+    toggleHighContrast,
+    fontScale,
+    cycleFontScale,
+    fs,
+  } = useTheme();
   const [showDeleteModal, setShowDeleteModal] = useState(false);
+  const [showLgpdModal, setShowLgpdModal] = useState(false);
+  const [lgpdExport, setLgpdExport] = useState<LgpdExportResponseDto | null>(null);
+  const [isLoadingLgpd, setIsLoadingLgpd] = useState(false);
+  const [lgpdError, setLgpdError] = useState<string | null>(null);
   const [deletePassword, setDeletePassword] = useState('');
   const [deleteCountdown, setDeleteCountdown] = useState(DELETE_COUNTDOWN_SECONDS);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -149,6 +166,33 @@ export function HomePlaceholderScreen({
           >
             <Text style={[styles.smallA11yText, { color: palette.textPrimary }]}>
               Aa {Math.round(fontScale * 100)}%
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            onPress={toggleHighContrast}
+            accessibilityRole="button"
+            accessibilityLabel={
+              highContrast
+                ? 'Desativar modo de alto contraste AAA'
+                : 'Ativar modo de alto contraste AAA'
+            }
+            accessibilityState={{ selected: highContrast }}
+            style={[
+              styles.smallA11yBtn,
+              {
+                backgroundColor: highContrast ? palette.primary : palette.background,
+                borderColor: highContrast ? palette.borderStrong : palette.border,
+              },
+            ]}
+          >
+            <Text
+              style={[
+                styles.smallA11yText,
+                { color: highContrast ? palette.textOnPrimary : palette.textPrimary },
+              ]}
+            >
+              {highContrast ? 'AAA Ativo' : 'Alto Contraste'}
             </Text>
           </TouchableOpacity>
 
@@ -314,6 +358,33 @@ export function HomePlaceholderScreen({
             iconLeft={<CameraIcon size={20} color={palette.textOnPrimary} />}
           />
 
+          {onExportLgpdData ? (
+            <AccessibleButton
+              label={isLoadingLgpd ? 'Carregando dados LGPD...' : 'Meus dados e exportação JSON (LGPD)'}
+              variant="secondary"
+              disabled={isLoadingLgpd}
+              onPress={async () => {
+                setIsLoadingLgpd(true);
+                setLgpdError(null);
+                try {
+                  const data = await onExportLgpdData();
+                  if (data) {
+                    setLgpdExport(data);
+                    setShowLgpdModal(true);
+                  } else {
+                    setLgpdError('Não foi possível obter seus dados LGPD agora.');
+                  }
+                } catch {
+                  setLgpdError('Não foi possível carregar seus dados LGPD agora. Tente novamente.');
+                  setShowLgpdModal(true);
+                } finally {
+                  setIsLoadingLgpd(false);
+                }
+              }}
+              iconLeft={<ShieldCheckIcon size={20} color={palette.primaryText} />}
+            />
+          ) : null}
+
           <AccessibleButton
             label="Falar com o suporte por e-mail"
             variant="secondary"
@@ -345,6 +416,94 @@ export function HomePlaceholderScreen({
           Suporte oficial: {SUPPORT_EMAIL}
         </Text>
       </ScrollView>
+
+      <Modal
+        visible={showLgpdModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowLgpdModal(false)}
+      >
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: 'rgba(0,0,0,0.65)',
+            justifyContent: 'center',
+            padding: 20,
+          }}
+        >
+          <View
+            style={{
+              backgroundColor: palette.surface,
+              borderRadius: 18,
+              padding: 20,
+              borderWidth: 1,
+              borderColor: palette.border,
+              maxHeight: '85%',
+              gap: 12,
+            }}
+          >
+            <Text style={{ color: palette.textPrimary, fontSize: fs(20), fontWeight: '700' }}>
+              Portal de Privacidade (LGPD)
+            </Text>
+            <Text style={{ color: palette.textSecondary, fontSize: fs(14), lineHeight: fs(20) }}>
+              Cópia estruturada em JSON dos seus dados pessoais (Art. 18 da LGPD). Senhas e chaves
+              privadas nunca são incluídas.
+            </Text>
+
+            {lgpdError ? (
+              <Text style={{ color: palette.errorText, fontSize: fs(14) }}>{lgpdError}</Text>
+            ) : null}
+
+            {lgpdExport ? (
+              <ScrollView
+                style={{
+                  maxHeight: 280,
+                  backgroundColor: palette.background,
+                  borderRadius: 12,
+                  padding: 12,
+                  borderWidth: 1,
+                  borderColor: palette.border,
+                }}
+              >
+                <Text
+                  selectable
+                  style={{
+                    color: palette.textPrimary,
+                    fontSize: fs(12),
+                    lineHeight: fs(18),
+                    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+                  }}
+                >
+                  {JSON.stringify(lgpdExport, null, 2)}
+                </Text>
+              </ScrollView>
+            ) : null}
+
+            {lgpdExport ? (
+              <AccessibleButton
+                label="Compartilhar / Salvar arquivo JSON"
+                variant="primary"
+                onPress={async () => {
+                  try {
+                    await Share.share({
+                      title: 'beyondtime-meus-dados-lgpd.json',
+                      message: JSON.stringify(lgpdExport, null, 2),
+                    });
+                  } catch {
+                    Alert.alert('Aviso', 'Não foi possível abrir o compartilhamento agora.');
+                  }
+                }}
+              />
+            ) : null}
+
+            <AccessibleButton
+              label="Fechar"
+              variant="outline"
+              onPress={() => setShowLgpdModal(false)}
+            />
+          </View>
+        </View>
+      </Modal>
 
       <Modal
         visible={showDeleteModal}

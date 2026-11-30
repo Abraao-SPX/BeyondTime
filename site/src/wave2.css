@@ -2112,3 +2112,139 @@ html.high-contrast .photo-verification-banner__text strong {
     flex-direction: column-reverse;
   }
 }
+
+
+/* ==========================================================================
+   RF-10: Assistente Quebra-Gelo (BeyondAssistant) no Chat Web
+   ========================================================================== */
+.wa-icebreaker-bar {
+  padding: 0.75rem 1rem;
+  border-top: 1px solid var(--border-subtle, #e2e8f0);
+  background: var(--surface-subtle, #f8fafc);
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.wa-icebreaker-bar__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.wa-icebreaker-trigger {
+  min-height: 48px;
+  padding: 0.55rem 1rem;
+  font-weight: 700;
+}
+
+.wa-icebreaker-close {
+  min-height: 48px;
+  padding: 0.25rem 0.65rem;
+  font-weight: 600;
+}
+
+.wa-icebreaker-tray {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.wa-icebreaker-hint {
+  margin: 0;
+  font-size: 0.9rem;
+  color: var(--text-secondary, #475569);
+}
+
+
+/* ==========================================================================
+   RF-13: Portal de Privacidade LGPD (Visualização e Exportação JSON)
+   ========================================================================== */
+.lgpd-portal-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.lgpd-portal-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.lgpd-portal-btn {
+  min-height: 48px;
+  padding: 0.65rem 1.15rem;
+}
+
+.lgpd-portal-summary {
+  background: var(--surface-subtle, #f8fafc);
+  border: 1px solid var(--border-subtle, #cbd5e1);
+  border-radius: 12px;
+  padding: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.lgpd-portal-summary__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 0.75rem;
+}
+
+.lgpd-portal-summary__grid p {
+  margin: 0.2rem 0 0;
+  font-size: 0.92rem;
+}
+
+.lgpd-portal-toggle {
+  align-self: flex-start;
+  min-height: 48px;
+  font-weight: 700;
+}
+
+.lgpd-portal-json {
+  margin: 0;
+  max-height: 260px;
+  overflow: auto;
+  padding: 0.85rem;
+  border-radius: 10px;
+  background: #0f172a;
+  color: #f8fafc;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+
+/* ==========================================================================
+   SEC-CRIT-02: UI de PIN Zero-Knowledge do Cofre E2EE
+   ========================================================================== */
+.e2ee-pin-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.e2ee-pin-card__tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+}
+
+.e2ee-pin-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  max-width: 440px;
+}
+
+.e2ee-pin-form__field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}

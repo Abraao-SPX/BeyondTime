@@ -53,6 +53,7 @@ import {
   fetchChatConversations,
   fetchConversationMessages,
   fetchDiscoveryProfiles,
+  fetchLgpdDataExport,
   formatIsoDateToBr,
   initMobileChatE2ee,
   mapBlockDtoToBlockedContact,
@@ -63,6 +64,7 @@ import {
   markConversationReadRest,
   openOrCreateConversation,
   readLocalUriAsBytes,
+  requestIcebreakerSuggestions,
   sendEncryptedMessageRest,
   sendMatchInteraction,
   uploadEncryptedChatMedia,
@@ -1462,6 +1464,14 @@ export function AppNavigator() {
                   defaultReasonCode: mapRiskLabelToDefaultReason(suggestedRiskLabel),
                 })
               }
+              onRequestIcebreakers={async (conv) => {
+                if (!authSession) return [];
+                const res = await requestIcebreakerSuggestions(authSession, {
+                  conversationId: conv.id,
+                  targetUserId: conv.profileId,
+                });
+                return res.suggestions ?? [];
+              }}
             />
           ) : (
             <>
@@ -1511,6 +1521,10 @@ export function AppNavigator() {
                     blockedContacts={blockedContacts}
                     onUnblockContact={handleUnblockContact}
                     onRepeatFacialVerification={() => setRoute('facialVerification')}
+                    onExportLgpdData={async () => {
+                      if (!authSession) return null;
+                      return fetchLgpdDataExport(authSession);
+                    }}
                     onSignOut={() => {
                       void handleResetAndExit();
                     }}

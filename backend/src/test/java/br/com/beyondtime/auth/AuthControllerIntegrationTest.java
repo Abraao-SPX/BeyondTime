@@ -530,7 +530,9 @@ class AuthControllerIntegrationTest {
         assertThat(lgpdRequests).hasSize(1);
         LgpdDataRequest auditReq = lgpdRequests.get(0);
         assertThat(auditReq.getRequestType()).isEqualTo("DEFINITIVE_ACCOUNT_DELETION");
-        assertThat(auditReq.getStatus()).isEqualTo("COMPLETED");
+        // SEC-ALTA-02 Outbox: inicia em PROCESSING quando o microserviço biométrico remoto está offline
+        // e avança para COMPLETED assim que o DELETE biométrico é confirmado (200/404).
+        assertThat(auditReq.getStatus()).isIn("PROCESSING", "COMPLETED");
         assertThat(auditReq.isConfirmedViaDefensiveModal()).isTrue();
     }
 

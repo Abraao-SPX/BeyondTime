@@ -25,6 +25,7 @@ import {
   markConversationReadRest,
   normalizeConnectionGoal,
   openOrCreateConversation,
+  requestIcebreakerSuggestions,
   sendEncryptedMessageRest,
   sendMatchInteraction,
   uploadEncryptedChatMedia,
@@ -58,7 +59,9 @@ import type {
 } from '../../types/wave2';
 import { BlockContactModalRF08 } from './BlockContactModalRF08';
 import { BlockedContactsPanelRF08 } from './BlockedContactsPanelRF08';
+import { E2eePinVaultPanel } from './E2eePinVaultPanel';
 import { FacialVerificationQrModal } from './FacialVerificationQrModal';
+import { LgpdPrivacyPortalRF13 } from './LgpdPrivacyPortalRF13';
 import { MatchAffinityFeedRF05 } from './MatchAffinityFeedRF05';
 import { ReportContactModalRF12 } from './ReportContactModalRF12';
 import { SimplifiedChatRF07 } from './SimplifiedChatRF07';
@@ -1271,6 +1274,16 @@ export function AuthenticatedWorkspace({
             })
           }
           onGoToDiscover={() => setActiveTab('discover')}
+          onRequestIcebreakers={async (thread: ChatThread) => {
+            if (isPreviewMode) {
+              return [];
+            }
+            const res = await requestIcebreakerSuggestions(authSession, {
+              conversationId: thread.conversationId,
+              targetUserId: thread.contactId,
+            });
+            return res.suggestions ?? [];
+          }}
         />
       )}
 
@@ -1469,6 +1482,23 @@ export function AuthenticatedWorkspace({
                   onUnblock={handleUnblockContact}
                 />
               </div>
+
+              <LgpdPrivacyPortalRF13
+                authSession={authSession}
+                isPreviewMode={isPreviewMode}
+                onExportSuccess={(msg) => setSafetyFeedback(msg)}
+              />
+
+              <E2eePinVaultPanel
+                authSession={authSession}
+                isPreviewMode={isPreviewMode}
+                needsUnlock={chatKeyUnavailable}
+                onVaultUpdated={(keyPair, msg) => {
+                  myKeyPairRef.current = keyPair;
+                  setChatKeyUnavailable(false);
+                  setSafetyFeedback(msg);
+                }}
+              />
 
               <footer className="editorial-profile__footer-links">
                 <button
