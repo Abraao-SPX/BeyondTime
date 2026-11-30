@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   BackHandler,
@@ -37,22 +37,70 @@ import {
   SERGIPE_CITIES,
 } from '../constants/hobbiesTaxonomy';
 import {
+  ApiError,
   convertBrDateToIso,
+  fetchMyProfile,
+  loginWithSocial,
   registerAccount,
+  saveStoredAuthSession,
   upsertMyProfile,
   type AuthSession,
+  type ServerProfile,
 } from '../services/authService';
 import { uploadPreResizedAvatar } from '../services/avatarService';
+import {
+  authenticateSocialViaBrowser,
+  type MobileSocialAuthResult,
+} from '../services/socialAuthService';
 import { SUPPORT_EMAIL, TOUCH_TARGET_MIN } from '../theme/theme';
 import { useTheme } from '../theme/ThemeContext';
 import type { OnboardingData } from '../types/onboarding';
 
 interface OnboardingFlowScreenProps {
   data: OnboardingData;
+  existingSocialSession?: AuthSession | null;
+  initialPendingSocialAuth?: MobileSocialAuthResult | null;
+  initialErrorMessage?: string | null;
+  onClearInitialSocialState?: () => void;
+  initialStep?: number;
   onChangeData: (next: OnboardingData) => void;
   onExitToSplash: () => void;
   onSwitchToLogin: () => void;
+  onSessionCreated?: (session: AuthSession) => void;
+  onSocialExistingLogin?: (
+    contact: string,
+    session: AuthSession,
+    profile: ServerProfile | null,
+    socialDraft?: { fullName?: string; photoUrl?: string | null }
+  ) => void;
   onCompleteToFacial: (session: AuthSession) => void;
+}
+
+function getFriendlyOnboardingSocialError(err: unknown, provider: string): string {
+  if (err instanceof ApiError) {
+    if (err.code === 'LOCAL_ACCOUNT_EXISTS_LINK_REQUIRED') {
+      return 'Já existe uma conta cadastrada com este e-mail usando senha. Volte para a tela de login e entre com seu e-mail e senha.';
+    }
+    if (err.code === 'ACCOUNT_EXISTS_WITH_DIFFERENT_PROVIDER') {
+      return (
+        err.message ||
+        'Este e-mail já está vinculado a outro provedor de login. Use o mesmo método utilizado no cadastro.'
+      );
+    }
+    if (err.code === 'SOCIAL_EMAIL_REQUIRED') {
+      return (
+        err.message ||
+        `Não recebemos o seu e-mail do ${provider}. Verifique as permissões da conta ou cadastre-se com e-mail e senha.`
+      );
+    }
+    if (err.code === 'INVALID_FIREBASE_TOKEN') {
+      return `Sua confirmação com ${provider} expirou. Toque no botão abaixo para reconectar sem perder seus dados preenchidos.`;
+    }
+    if (err.message) return err.message;
+  }
+  return err instanceof Error
+    ? err.message
+    : `Não foi possível entrar com ${provider}. Tente novamente.`;
 }
 
 function formatBirthDateInput(raw: string): string {
@@ -100,21 +148,81 @@ function calculateAgeFromBrDate(dateStr: string): number | null {
  */
 export function OnboardingFlowScreen({
   data,
+  existingSocialSession = null,
+  initialPendingSocialAuth = null,
+  initialErrorMessage = null,
+  onClearInitialSocialState,
+  initialStep = 1,
   onChangeData,
   onExitToSplash,
   onSwitchToLogin,
+  onSessionCreated,
+  onSocialExistingLogin,
   onCompleteToFacial,
 }: OnboardingFlowScreenProps) {
   const { palette, fs } = useTheme();
+  const isMountedRef = useRef(true);
 
-  const [step, setStep] = useState<number>(1);
+  const minStep = existingSocialSession ? 2 : 1;
+  const [step, setStep] = useState<number>(Math.max(initialStep, minStep));
   const [confirmPassword, setConfirmPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [socialSubmitting, setSocialSubmitting] = useState<'Google' | 'Facebook' | null>(null);
+  const [pendingSocialAuth, setPendingSocialAuth] = useState<MobileSocialAuthResult | null>(
+    initialPendingSocialAuth
+  );
+  const [createdSession, setCreatedSession] = useState<AuthSession | null>(null);
+  const createdSessionRef = useRef<AuthSession | null>(null);
+  const [socialTokenExpired, setSocialTokenExpired] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(initialErrorMessage);
   const [socialNotice, setSocialNotice] = useState<string | null>(null);
   const [exitTarget, setExitTarget] = useState<'splash' | 'login' | null>(null);
   const [legalModal, setLegalModal] = useState<'termos' | 'privacidade' | null>(null);
   const [photoSelectedDemo, setPhotoSelectedDemo] = useState(Boolean(data.profilePhotoUri));
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (existingSocialSession && step < 2) {
+      setStep(2);
+    }
+  }, [existingSocialSession, step]);
+
+  useEffect(() => {
+    if (initialPendingSocialAuth) {
+      setPendingSocialAuth(initialPendingSocialAuth);
+      setSocialTokenExpired(false);
+      if (initialPendingSocialAuth.photoUrl) {
+        setPhotoSelectedDemo(true);
+      }
+      setStep((prev) => (prev < 2 ? 2 : prev));
+      onClearInitialSocialState?.();
+    }
+  }, [initialPendingSocialAuth, onClearInitialSocialState]);
+
+  useEffect(() => {
+    if (initialErrorMessage) {
+      setErrorMessage(initialErrorMessage);
+      onClearInitialSocialState?.();
+    }
+  }, [initialErrorMessage, onClearInitialSocialState]);
+
+  const effectiveExistingSession = existingSocialSession ?? createdSession;
+  const isSocialRegistration = Boolean(pendingSocialAuth || effectiveExistingSession);
+  const activeSocialProviderLabel =
+    pendingSocialAuth?.provider ??
+    (effectiveExistingSession?.authProvider === 'google'
+      ? 'Google'
+      : effectiveExistingSession?.authProvider === 'facebook'
+        ? 'Facebook'
+        : effectiveExistingSession?.authProvider === 'email'
+          ? 'sua conta'
+          : 'conta social');
 
   const isDirty = useMemo(() => {
     return (
@@ -147,15 +255,18 @@ export function OnboardingFlowScreen({
   const handleBack = useCallback(() => {
     setErrorMessage(null);
     setSocialNotice(null);
-    if (step === 1) {
+    if (step <= minStep) {
       requestLeave('splash');
       return;
     }
-    setStep((prev) => prev - 1);
-  }, [requestLeave, step]);
+    setStep((prev) => Math.max(minStep, prev - 1));
+  }, [minStep, requestLeave, step]);
 
   useEffect(() => {
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (submitting || socialSubmitting !== null) {
+        return true;
+      }
       if (legalModal !== null) {
         setLegalModal(null);
         return true;
@@ -168,7 +279,7 @@ export function OnboardingFlowScreen({
       return true;
     });
     return () => subscription.remove();
-  }, [exitTarget, handleBack, legalModal]);
+  }, [exitTarget, handleBack, legalModal, socialSubmitting, submitting]);
 
   const handleNext = async () => {
     setErrorMessage(null);
@@ -187,16 +298,20 @@ export function OnboardingFlowScreen({
         setErrorMessage('Informe como você gostaria de ser chamado(a).');
         return;
       }
-      const age = calculateAgeFromBrDate(data.birthDate);
-      if (age === null) {
-        setErrorMessage('Digite sua data de nascimento no formato DD/MM/AAAA (ex: 15/06/1962).');
-        return;
-      }
-      if (age < 50) {
-        setErrorMessage(
-          'O BeyondTime é uma comunidade exclusiva para pessoas com 50 anos ou mais.'
-        );
-        return;
+      // Se já existe sessão social autenticada no backend, a idade 50+ já foi validada no servidor
+      const hasTypedBirthDate = data.birthDate.trim().length > 0;
+      if (!existingSocialSession || hasTypedBirthDate) {
+        const age = calculateAgeFromBrDate(data.birthDate);
+        if (age === null) {
+          setErrorMessage('Digite sua data de nascimento no formato DD/MM/AAAA (ex: 15/06/1962).');
+          return;
+        }
+        if (age < 50) {
+          setErrorMessage(
+            'O BeyondTime é uma comunidade exclusiva para pessoas com 50 anos ou mais.'
+          );
+          return;
+        }
       }
       setStep(3);
       return;
@@ -233,21 +348,23 @@ export function OnboardingFlowScreen({
     }
 
     if (step === 7) {
-      if (!data.password || data.password.trim().length === 0) {
-        setErrorMessage('Por favor, escolha uma senha para proteger sua conta.');
-        return;
-      }
-      if (data.password !== data.password.trim()) {
-        setErrorMessage('Evite deixar espaços no início ou no final da senha.');
-        return;
-      }
-      if (data.password.trim().length < 8) {
-        setErrorMessage('Para sua segurança, escolha uma senha com pelo menos 8 caracteres.');
-        return;
-      }
-      if (data.password !== confirmPassword) {
-        setErrorMessage('As duas senhas ficaram diferentes. Vamos conferir com calma.');
-        return;
+      if (!isSocialRegistration) {
+        if (!data.password || data.password.trim().length === 0) {
+          setErrorMessage('Por favor, escolha uma senha para proteger sua conta.');
+          return;
+        }
+        if (data.password !== data.password.trim()) {
+          setErrorMessage('Evite deixar espaços no início ou no final da senha.');
+          return;
+        }
+        if (data.password.trim().length < 8) {
+          setErrorMessage('Para sua segurança, escolha uma senha com pelo menos 8 caracteres.');
+          return;
+        }
+        if (data.password !== confirmPassword) {
+          setErrorMessage('As duas senhas ficaram diferentes. Vamos conferir com calma.');
+          return;
+        }
       }
       if (!data.acceptedTerms) {
         setErrorMessage('Para concluir, marque que concorda com os Termos de Uso e Privacidade.');
@@ -256,14 +373,41 @@ export function OnboardingFlowScreen({
 
       setSubmitting(true);
       try {
-        const contactTrimmed = data.contact.trim();
-        const isEmail = contactTrimmed.includes('@');
-        const session = await registerAccount({
-          email: isEmail ? contactTrimmed : `${contactTrimmed.replace(/\D/g, '')}@telefone.beyondtime.local`,
-          phone: isEmail ? undefined : contactTrimmed,
-          password: data.password,
-          birthDate: convertBrDateToIso(data.birthDate),
-        });
+        let session: AuthSession;
+        const reusableSession = existingSocialSession ?? createdSessionRef.current;
+        if (reusableSession) {
+          session = reusableSession;
+        } else if (pendingSocialAuth) {
+          session = await loginWithSocial(
+            pendingSocialAuth.idToken,
+            convertBrDateToIso(data.birthDate),
+            pendingSocialAuth.provider
+          );
+          createdSessionRef.current = session;
+          if (isMountedRef.current) {
+            setCreatedSession(session);
+            setSocialTokenExpired(false);
+          }
+          await saveStoredAuthSession(session);
+          onSessionCreated?.(session);
+        } else {
+          const contactTrimmed = data.contact.trim();
+          const isEmail = contactTrimmed.includes('@');
+          session = await registerAccount({
+            email: isEmail
+              ? contactTrimmed
+              : `${contactTrimmed.replace(/\D/g, '')}@telefone.beyondtime.local`,
+            phone: isEmail ? undefined : contactTrimmed,
+            password: data.password,
+            birthDate: convertBrDateToIso(data.birthDate),
+          });
+          createdSessionRef.current = session;
+          if (isMountedRef.current) {
+            setCreatedSession(session);
+          }
+          await saveStoredAuthSession(session);
+          onSessionCreated?.(session);
+        }
 
         await upsertMyProfile(session, {
           fullName: data.fullName.trim(),
@@ -274,7 +418,7 @@ export function OnboardingFlowScreen({
 
         if (data.profilePhotoUri) {
           try {
-            await uploadPreResizedAvatar(session.accessToken, data.profilePhotoUri);
+            await uploadPreResizedAvatar(session, data.profilePhotoUri);
           } catch (uploadErr: unknown) {
             const uploadMsg =
               uploadErr instanceof Error
@@ -284,15 +428,60 @@ export function OnboardingFlowScreen({
           }
         }
 
+        if (!isMountedRef.current) return;
         onCompleteToFacial(session);
       } catch (err: unknown) {
-        const msg =
-          err instanceof Error
-            ? err.message
-            : 'Não foi possível concluir seu cadastro agora. Tente novamente.';
-        setErrorMessage(msg);
+        if (!isMountedRef.current) return;
+        if (
+          err instanceof ApiError &&
+          err.code === 'INVALID_FIREBASE_TOKEN' &&
+          pendingSocialAuth &&
+          !(existingSocialSession ?? createdSessionRef.current)
+        ) {
+          setSocialTokenExpired(true);
+          setErrorMessage(
+            getFriendlyOnboardingSocialError(err, pendingSocialAuth.provider)
+          );
+        } else {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : 'Não foi possível concluir seu cadastro agora. Tente novamente.';
+          setErrorMessage(msg);
+        }
       } finally {
-        setSubmitting(false);
+        if (isMountedRef.current) {
+          setSubmitting(false);
+        }
+      }
+    }
+  };
+
+  const handleReconnectSocialToFinish = async () => {
+    if (!pendingSocialAuth || submitting || socialSubmitting) return;
+    const provider = pendingSocialAuth.provider;
+    setErrorMessage(null);
+    setSocialNotice(`Reconectando com ${provider}...`);
+    setSocialSubmitting(provider);
+    try {
+      const refreshedAuth = await authenticateSocialViaBrowser(provider, 'onboarding');
+      if (!isMountedRef.current) return;
+      setPendingSocialAuth(refreshedAuth);
+      setSocialTokenExpired(false);
+      setSocialNotice(
+        `Conexão com ${provider} renovada! Seus dados foram mantidos — toque em "Concluir cadastro".`
+      );
+    } catch (err: unknown) {
+      if (!isMountedRef.current) return;
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : `Não foi possível reconectar com ${provider} agora. Tente novamente.`
+      );
+      setSocialNotice(null);
+    } finally {
+      if (isMountedRef.current) {
+        setSocialSubmitting(null);
       }
     }
   };
@@ -314,11 +503,80 @@ export function OnboardingFlowScreen({
     updateField('selectedHobbies', [...data.selectedHobbies, hobbyId]);
   };
 
-  const handleSocialStart = (provider: 'Google' | 'Facebook') => {
+  const handleSocialStart = async (provider: 'Google' | 'Facebook') => {
+    if (submitting || socialSubmitting) return;
     setErrorMessage(null);
-    setSocialNotice(
-      `O cadastro direto com ${provider} está em fase final de integração neste aplicativo. Por enquanto, informe seu e-mail ou telefone acima para continuar.`
-    );
+    setSocialNotice(`Abrindo acesso seguro com ${provider}...`);
+    setSocialSubmitting(provider);
+
+    try {
+      const authResult = await authenticateSocialViaBrowser(provider, 'onboarding');
+      if (!isMountedRef.current) return;
+
+      // Verifica primeiro se a conta Google/Facebook já existe no backend
+      try {
+        const session = await loginWithSocial(authResult.idToken, undefined, authResult.provider);
+        let profile: ServerProfile | null = null;
+        try {
+          profile = await fetchMyProfile(session);
+        } catch (profileErr: unknown) {
+          // Apenas HTTP 404 significa perfil ainda não criado (MOB-04)
+          if (profileErr instanceof ApiError && profileErr.status === 404) {
+            profile = null;
+          } else {
+            throw profileErr;
+          }
+        }
+        if (!isMountedRef.current) return;
+        setSocialNotice(null);
+        if (onSocialExistingLogin) {
+          onSocialExistingLogin(authResult.email || session.email, session, profile, {
+            fullName: authResult.fullName || undefined,
+            photoUrl: authResult.photoUrl,
+          });
+          if (!profile) {
+            if (authResult.photoUrl) {
+              setPhotoSelectedDemo(true);
+            }
+            setStep(2);
+          }
+          return;
+        }
+        onCompleteToFacial(session);
+        return;
+      } catch (apiErr: unknown) {
+        if (!isMountedRef.current) return;
+        if (
+          apiErr instanceof ApiError &&
+          apiErr.code === 'BIRTH_DATE_REQUIRED_FOR_NEW_OAUTH_ACCOUNT'
+        ) {
+          // Conta social nova: guarda o token e avança para o Passo 2 (nome + data de nascimento 50+)
+          setPendingSocialAuth(authResult);
+          setSocialTokenExpired(false);
+          onChangeData({
+            ...data,
+            contact: authResult.email || data.contact,
+            fullName: authResult.fullName || data.fullName,
+            profilePhotoUri: authResult.photoUrl || data.profilePhotoUri,
+          });
+          if (authResult.photoUrl) {
+            setPhotoSelectedDemo(true);
+          }
+          setSocialNotice(null);
+          setStep(2);
+          return;
+        }
+        throw apiErr;
+      }
+    } catch (err: unknown) {
+      if (!isMountedRef.current) return;
+      setErrorMessage(getFriendlyOnboardingSocialError(err, provider));
+      setSocialNotice(null);
+    } finally {
+      if (isMountedRef.current) {
+        setSocialSubmitting(null);
+      }
+    }
   };
 
   const isNextDisabled =
@@ -396,15 +654,23 @@ export function OnboardingFlowScreen({
 
             <View style={styles.socialGroup}>
               <AccessibleButton
-                label="Entrar com Google"
+                label={socialSubmitting === 'Google' ? 'Conectando Google...' : 'Entrar com Google'}
                 variant="outline"
-                onPress={() => handleSocialStart('Google')}
+                loading={socialSubmitting === 'Google'}
+                disabled={submitting || socialSubmitting !== null}
+                onPress={() => void handleSocialStart('Google')}
                 iconLeft={<GoogleIcon size={22} />}
               />
               <AccessibleButton
-                label="Entrar com Facebook"
+                label={
+                  socialSubmitting === 'Facebook'
+                    ? 'Conectando Facebook...'
+                    : 'Entrar com Facebook'
+                }
                 variant="outline"
-                onPress={() => handleSocialStart('Facebook')}
+                loading={socialSubmitting === 'Facebook'}
+                disabled={submitting || socialSubmitting !== null}
+                onPress={() => void handleSocialStart('Facebook')}
                 iconLeft={<FacebookIcon size={22} />}
               />
             </View>
@@ -471,41 +737,66 @@ export function OnboardingFlowScreen({
               />
             </View>
 
-            <View style={styles.fieldGroup}>
-              <Text style={[styles.label, { color: palette.textPrimary, fontSize: fs(16) }]}>
-                Data de nascimento
-              </Text>
-              <TextInput
-                value={data.birthDate}
-                onChangeText={(text) => updateField('birthDate', formatBirthDateInput(text))}
-                placeholder="DD/MM/AAAA (ex: 15/06/1962)"
-                placeholderTextColor={palette.textMuted}
-                keyboardType="number-pad"
-                maxLength={10}
-                accessibilityLabel="Data de nascimento no formato dia, mês e ano"
+            {existingSocialSession ? (
+              <View
                 style={[
-                  styles.input,
-                  {
-                    backgroundColor: palette.surface,
-                    borderColor: palette.border,
-                    color: palette.textPrimary,
-                    fontSize: fs(16),
-                  },
+                  styles.infoCard,
+                  { backgroundColor: palette.verifiedBg, borderColor: palette.verifiedText },
                 ]}
-              />
-            </View>
+              >
+                <ShieldCheckIcon size={20} color={palette.verifiedText} />
+                <Text
+                  style={[styles.infoCardText, { color: palette.verifiedText, fontSize: fs(15) }]}
+                >
+                  Sua idade 50+ já foi confirmada com segurança no seu acesso anterior. Informe seu
+                  nome acima para concluir seu perfil.
+                </Text>
+              </View>
+            ) : (
+              <>
+                <View style={styles.fieldGroup}>
+                  <Text style={[styles.label, { color: palette.textPrimary, fontSize: fs(16) }]}>
+                    Data de nascimento
+                  </Text>
+                  <TextInput
+                    value={data.birthDate}
+                    onChangeText={(text) => updateField('birthDate', formatBirthDateInput(text))}
+                    placeholder="DD/MM/AAAA (ex: 15/06/1962)"
+                    placeholderTextColor={palette.textMuted}
+                    keyboardType="number-pad"
+                    maxLength={10}
+                    accessibilityLabel="Data de nascimento no formato dia, mês e ano"
+                    style={[
+                      styles.input,
+                      {
+                        backgroundColor: palette.surface,
+                        borderColor: palette.border,
+                        color: palette.textPrimary,
+                        fontSize: fs(16),
+                      },
+                    ]}
+                  />
+                </View>
 
-            <View
-              style={[
-                styles.infoCard,
-                { backgroundColor: palette.primarySoft, borderColor: palette.border },
-              ]}
-            >
-              <ShieldCheckIcon size={20} color={palette.primaryText} />
-              <Text style={[styles.infoCardText, { color: palette.textSecondary, fontSize: fs(15) }]}>
-                Usamos sua data apenas para confirmar que você tem 50+. A sua data exata nunca aparece no perfil.
-              </Text>
-            </View>
+                <View
+                  style={[
+                    styles.infoCard,
+                    { backgroundColor: palette.primarySoft, borderColor: palette.border },
+                  ]}
+                >
+                  <ShieldCheckIcon size={20} color={palette.primaryText} />
+                  <Text
+                    style={[
+                      styles.infoCardText,
+                      { color: palette.textSecondary, fontSize: fs(15) },
+                    ]}
+                  >
+                    Usamos sua data apenas para confirmar que você tem 50+. A sua data exata nunca
+                    aparece no perfil.
+                  </Text>
+                </View>
+              </>
+            )}
           </View>
         )}
 
@@ -632,6 +923,13 @@ export function OnboardingFlowScreen({
                   source={{ uri: data.profilePhotoUri }}
                   style={{ width: 96, height: 96, borderRadius: 48, marginBottom: 8 }}
                   accessibilityLabel="Prévia da foto de perfil escolhida"
+                  onError={() => {
+                    setPhotoSelectedDemo(false);
+                    onChangeData({ ...data, profilePhotoUri: null });
+                    setSocialNotice(
+                      'Não foi possível carregar a prévia da foto social agora. Você pode escolher uma foto da galeria ou continuar e adicionar depois.'
+                    );
+                  }}
                 />
               ) : null}
 
@@ -879,29 +1177,44 @@ export function OnboardingFlowScreen({
         {/* PASSO 7 — SENHA E FINALIZAÇÃO */}
         {step === 7 && (
           <View style={styles.stepBlock}>
-            <Text style={[styles.title, { color: palette.textPrimary, fontSize: fs(26) }]}>
-              Crie sua <Text style={{ color: palette.primaryText }}>senha</Text> de acesso
-            </Text>
-            <Text style={[styles.subtitle, { color: palette.textSecondary, fontSize: fs(16) }]}>
-              Escolha uma senha fácil para você lembrar, com pelo menos 8 caracteres.
-            </Text>
+            {isSocialRegistration ? (
+              <>
+                <Text style={[styles.title, { color: palette.textPrimary, fontSize: fs(26) }]}>
+                  Tudo pronto com <Text style={{ color: palette.primaryText }}>{activeSocialProviderLabel}</Text>
+                </Text>
+                <Text style={[styles.subtitle, { color: palette.textSecondary, fontSize: fs(16) }]}>
+                  {effectiveExistingSession?.authProvider === 'email'
+                    ? 'Como sua conta já está autenticada com e-mail e senha, basta confirmar os Termos de Uso e Privacidade abaixo para concluir seu perfil.'
+                    : `Como você entrou com ${activeSocialProviderLabel}, não precisa criar senha aqui. Basta confirmar os Termos de Uso e Privacidade abaixo para concluir seu perfil.`}
+                </Text>
+              </>
+            ) : (
+              <>
+                <Text style={[styles.title, { color: palette.textPrimary, fontSize: fs(26) }]}>
+                  Crie sua <Text style={{ color: palette.primaryText }}>senha</Text> de acesso
+                </Text>
+                <Text style={[styles.subtitle, { color: palette.textSecondary, fontSize: fs(16) }]}>
+                  Escolha uma senha fácil para você lembrar, com pelo menos 8 caracteres.
+                </Text>
 
-            <PasswordInput
-              label="Crie sua senha"
-              value={data.password}
-              onChangeText={(text) => updateField('password', text)}
-              placeholder="Mínimo 8 caracteres"
-            />
+                <PasswordInput
+                  label="Crie sua senha"
+                  value={data.password}
+                  onChangeText={(text) => updateField('password', text)}
+                  placeholder="Mínimo 8 caracteres"
+                />
 
-            <PasswordInput
-              label="Confirmar senha"
-              value={confirmPassword}
-              onChangeText={(text) => {
-                setErrorMessage(null);
-                setConfirmPassword(text);
-              }}
-              placeholder="Repita sua senha"
-            />
+                <PasswordInput
+                  label="Confirmar senha"
+                  value={confirmPassword}
+                  onChangeText={(text) => {
+                    setErrorMessage(null);
+                    setConfirmPassword(text);
+                  }}
+                  placeholder="Repita sua senha"
+                />
+              </>
+            )}
 
             <TouchableOpacity
               onPress={() => updateField('acceptedTerms', !data.acceptedTerms)}
@@ -970,6 +1283,20 @@ export function OnboardingFlowScreen({
           </View>
         )}
 
+        {/* Avisos informativos (passos 2 a 7) */}
+        {step > 1 && socialNotice ? (
+          <View
+            style={[
+              styles.errorBox,
+              { backgroundColor: palette.primarySoft, borderColor: palette.borderStrong },
+            ]}
+          >
+            <Text style={[styles.errorText, { color: palette.textPrimary, fontSize: fs(15) }]}>
+              {socialNotice}
+            </Text>
+          </View>
+        ) : null}
+
         {/* Erro de validação acessível */}
         {errorMessage ? (
           <View
@@ -982,6 +1309,20 @@ export function OnboardingFlowScreen({
               {errorMessage}
             </Text>
           </View>
+        ) : null}
+
+        {/* Reconexão social caso o Firebase ID Token tenha expirado no Passo 7 (MOB-06) */}
+        {step === 7 &&
+        socialTokenExpired &&
+        pendingSocialAuth &&
+        !effectiveExistingSession ? (
+          <AccessibleButton
+            label={`Reconectar com ${pendingSocialAuth.provider} para concluir`}
+            variant="secondary"
+            loading={socialSubmitting !== null}
+            disabled={submitting || socialSubmitting !== null}
+            onPress={() => void handleReconnectSocialToFinish()}
+          />
         ) : null}
       </ScrollView>
 
@@ -996,7 +1337,7 @@ export function OnboardingFlowScreen({
           <AccessibleButton
             label={step === 7 ? 'Concluir cadastro' : 'Continuar'}
             variant="primary"
-            disabled={isNextDisabled}
+            disabled={isNextDisabled || (step === 7 && socialTokenExpired && !effectiveExistingSession)}
             loading={submitting}
             onPress={handleNext}
             iconRight={<ArrowRightIcon size={20} color={palette.textOnPrimary} />}
@@ -1006,7 +1347,11 @@ export function OnboardingFlowScreen({
             <AccessibleButton
               label="Fazer isso depois"
               variant="ghost"
-              onPress={() => setStep(5)}
+              onPress={() => {
+                setPhotoSelectedDemo(false);
+                updateField('profilePhotoUri', null);
+                setStep(5);
+              }}
             />
           )}
         </View>

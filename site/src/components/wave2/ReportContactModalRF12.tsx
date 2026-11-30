@@ -17,6 +17,8 @@ const REPORT_REASONS: ReadonlyArray<{ code: ModerationReasonCode; label: string 
   { code: 'OTHER', label: 'Outro motivo de segurança' },
 ];
 
+const REPORT_CONFIRM_DELAY_SECONDS = 3;
+
 export function ReportContactModalRF12({
   contactName,
   defaultReasonCode = 'MONEY_OR_PIX_REQUEST',
@@ -25,11 +27,21 @@ export function ReportContactModalRF12({
 }: ReportContactModalRF12Props) {
   const [selectedReason, setSelectedReason] = useState<ModerationReasonCode>(defaultReasonCode);
   const [description, setDescription] = useState('');
+  const [secondsLeft, setSecondsLeft] = useState<number>(REPORT_CONFIRM_DELAY_SECONDS);
   const cancelBtnRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     cancelBtnRef.current?.focus();
   }, []);
+
+  // RF-06: Temporizador defensivo de 3s antes de liberar ação destrutiva de denúncia/congelamento
+  useEffect(() => {
+    if (secondsLeft <= 0) return;
+    const timer = window.setTimeout(() => {
+      setSecondsLeft((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [secondsLeft]);
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
@@ -110,9 +122,16 @@ export function ReportContactModalRF12({
           <button
             type="button"
             className="btn btn--danger"
-            onClick={() => onConfirm(selectedReason, description.trim() || undefined)}
+            disabled={secondsLeft > 0}
+            aria-disabled={secondsLeft > 0}
+            onClick={() => {
+              if (secondsLeft > 0) return;
+              onConfirm(selectedReason, description.trim() || undefined);
+            }}
           >
-            Confirmar denúncia e bloquear
+            {secondsLeft > 0
+              ? `Aguarde ${secondsLeft}s para confirmar denúncia...`
+              : 'Confirmar denúncia e bloquear'}
           </button>
         </div>
       </div>

@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import { getHobbyLabel } from '../../services/wave2Service';
 import type { ConnectionGoal } from '../../types/auth';
 import type { ScoredCandidate } from '../../types/wave2';
@@ -16,6 +17,7 @@ interface MatchAffinityFeedRF05Props {
   onFilterCityChange: (city: string) => void;
   onPass: (candidate: ScoredCandidate) => void;
   onConnect: (candidate: ScoredCandidate) => void;
+  onRequestReport?: (candidate: ScoredCandidate) => void;
   onResetPassed: () => void;
   recentMatch: ScoredCandidate | null;
   onOpenMatchChat: (contactId: string) => void;
@@ -41,12 +43,51 @@ export function MatchAffinityFeedRF05({
   onFilterCityChange,
   onPass,
   onConnect,
+  onRequestReport,
   onResetPassed,
   recentMatch,
   onOpenMatchChat,
   onDismissMatchBanner,
 }: MatchAffinityFeedRF05Props) {
   const currentCandidate = candidates[0] ?? null;
+  const [pendingAction, setPendingAction] = useState<{
+    type: 'like' | 'pass';
+    candidate: ScoredCandidate;
+  } | null>(null);
+  const cancelActionBtnRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (pendingAction) {
+      cancelActionBtnRef.current?.focus();
+    }
+  }, [pendingAction]);
+
+  useEffect(() => {
+    if (!pendingAction) return;
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setPendingAction(null);
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [pendingAction]);
+
+  useEffect(() => {
+    setPendingAction(null);
+  }, [currentCandidate?.id]);
+
+  function handleConfirmPendingAction() {
+    if (!pendingAction) return;
+    const { type, candidate } = pendingAction;
+    setPendingAction(null);
+    if (type === 'like') {
+      onConnect(candidate);
+    } else {
+      onPass(candidate);
+    }
+  }
 
   return (
     <section className="discover-stage" aria-label="Descobrir pessoas">
@@ -196,7 +237,7 @@ export function MatchAffinityFeedRF05({
               <button
                 type="button"
                 className="deck-action-btn deck-action-btn--pass"
-                onClick={() => onPass(currentCandidate)}
+                onClick={() => setPendingAction({ type: 'pass', candidate: currentCandidate })}
               >
                 <svg
                   viewBox="0 0 24 24"
@@ -218,7 +259,7 @@ export function MatchAffinityFeedRF05({
               <button
                 type="button"
                 className="deck-action-btn deck-action-btn--like"
-                onClick={() => onConnect(currentCandidate)}
+                onClick={() => setPendingAction({ type: 'like', candidate: currentCandidate })}
               >
                 <svg
                   viewBox="0 0 24 24"
@@ -232,6 +273,33 @@ export function MatchAffinityFeedRF05({
                 <span>Curtir</span>
               </button>
             </div>
+
+            {onRequestReport && (
+              <div className="deck-card__safety-footer">
+                <button
+                  type="button"
+                  className="deck-report-btn"
+                  onClick={() => onRequestReport(currentCandidate)}
+                >
+                  <svg
+                    viewBox="0 0 24 24"
+                    width="18"
+                    height="18"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                    <path d="M12 8v4" />
+                    <path d="M12 16h.01" />
+                  </svg>
+                  <span>Denunciar perfil suspeito</span>
+                </button>
+              </div>
+            )}
           </div>
         </article>
       ) : (
@@ -252,6 +320,62 @@ export function MatchAffinityFeedRF05({
             >
               Ver perfis novamente
             </button>
+          </div>
+        </div>
+      )}
+
+      {pendingAction && (
+        <div
+          className="defensive-modal-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="match-confirm-modal-title"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              setPendingAction(null);
+            }
+          }}
+        >
+          <div className="defensive-modal">
+            <p className="defensive-modal__badge">Confirmação de Segurança</p>
+            <h2 id="match-confirm-modal-title" className="defensive-modal__title">
+              {pendingAction.type === 'like'
+                ? `Curtir o perfil de ${pendingAction.candidate.fullName}?`
+                : `Passar o perfil de ${pendingAction.candidate.fullName}?`}
+            </h2>
+            <p className="defensive-modal__text">
+              {pendingAction.type === 'like' ? (
+                <>
+                  Ao confirmar, você demonstra interesse em{' '}
+                  <strong>{pendingAction.candidate.fullName}</strong>. Se a pessoa também curtir
+                  você, uma conversa aparecerá em <strong>Conversas</strong>.
+                </>
+              ) : (
+                <>
+                  Ao confirmar, o perfil de <strong>{pendingAction.candidate.fullName}</strong>{' '}
+                  será pulado por enquanto. Você poderá ver perfis novamente quando quiser.
+                </>
+              )}
+            </p>
+            <div className="defensive-modal__actions">
+              <button
+                ref={cancelActionBtnRef}
+                type="button"
+                className="btn btn--secondary"
+                style={{ minHeight: '48px', minWidth: '48px' }}
+                onClick={() => setPendingAction(null)}
+              >
+                Voltar e revisar
+              </button>
+              <button
+                type="button"
+                className="btn btn--primary"
+                style={{ minHeight: '48px', minWidth: '48px' }}
+                onClick={handleConfirmPendingAction}
+              >
+                {pendingAction.type === 'like' ? 'Sim, confirmar curtida' : 'Sim, passar perfil'}
+              </button>
+            </div>
           </div>
         </div>
       )}

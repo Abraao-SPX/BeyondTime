@@ -11,6 +11,8 @@ public record AuthResponse(
         int age,
         String role,
         String status,
+        String authProvider,
+        boolean hasPassword,
         String accessToken,
         String refreshToken,
         String tokenType,
@@ -23,12 +25,27 @@ public record AuthResponse(
             String refreshToken,
             long expiresInSeconds,
             long refreshExpiresInSeconds) {
+        return of(user, "email", accessToken, refreshToken, expiresInSeconds, refreshExpiresInSeconds);
+    }
+
+    public static AuthResponse of(
+            User user,
+            String authProvider,
+            String accessToken,
+            String refreshToken,
+            long expiresInSeconds,
+            long refreshExpiresInSeconds) {
+        String resolvedProvider = (authProvider != null && !authProvider.isBlank())
+                ? authProvider
+                : "email";
         return new AuthResponse(
                 user.getId(),
                 user.getEmail(),
                 AgeValidator.calculateAge(user.getBirthDate()),
                 user.getRole().name(),
                 user.getStatus().name(),
+                resolvedProvider,
+                user.getPasswordHash() != null,
                 accessToken,
                 refreshToken,
                 "Bearer",

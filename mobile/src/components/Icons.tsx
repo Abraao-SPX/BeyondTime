@@ -421,3 +421,27 @@ export function PlayIcon({ size = 18, color = '#A90025' }: IconProps) {
     </Svg>
   );
 }
+
+export function ShieldAlertIcon({ size = 20, color = '#9E1C2B' }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path
+        d="M12 3L4 6.5V11.8C4 16.6 7.4 20.8 12 22C16.6 20.8 20 16.6 20 11.8V6.5L12 3Z"
+        stroke={color}
+        strokeWidth={2}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <Line
+        x1={12}
+        y1={8}
+        x2={12}
+        y2={12.5}
+        stroke={color}
+        strokeWidth={2.2}
+        strokeLinecap="round"
+      />
+      <Circle cx={12} cy={16} r={1.1} fill={color} />
+    </Svg>
+  );
+}

@@ -66,6 +66,27 @@ async function parseError(response: Response): Promise<ApiError> {
   }
 }
 
+async function isNonExpired401Error(response: Response): Promise<boolean> {
+  try {
+    const data = (await response.clone().json()) as ProblemDetailPayload;
+    return data?.code === 'INVALID_PASSWORD_FOR_DELETION';
+  } catch {
+    return false;
+  }
+}
+
+function normalizeAuthProvider(
+  raw?: string | null,
+  fallback?: AuthSession['authProvider']
+): AuthSession['authProvider'] | undefined {
+  const normalized = raw?.trim().toLowerCase();
+  if (normalized === 'google') return 'google';
+  if (normalized === 'facebook') return 'facebook';
+  if (normalized === 'email' || normalized === 'local') return 'email';
+  if (normalized === 'social') return 'social';
+  return fallback;
+}
+
 export async function fetchWithSessionRefresh(
   session: AuthSession,
   path: string,
@@ -86,6 +107,9 @@ export async function fetchWithSessionRefresh(
 
   let response = await execute(session.accessToken);
   if (response.status === 401 && session.refreshToken && startGen === authSessionGeneration) {
+    if (await isNonExpired401Error(response)) {
+      return response;
+    }
     const refreshed = await refreshSessionSingleFlight(session, startGen);
     if (refreshed?.accessToken && startGen === authSessionGeneration) {
       response = await execute(refreshed.accessToken);
@@ -112,6 +136,8 @@ async function refreshSessionSingleFlight(
         session.accessToken = refreshed.accessToken;
         session.refreshToken = refreshed.refreshToken;
         session.expiresInSeconds = refreshed.expiresInSeconds;
+        session.authProvider = refreshed.authProvider;
+        session.hasPassword = refreshed.hasPassword;
         onSessionUpdatedCb?.({ ...session });
         return refreshed;
       })
@@ -263,7 +289,10 @@ export async function loginWithEmail(
     method: 'POST',
     body: JSON.stringify({ email: email.trim(), password }),
   });
-  session.authProvider = 'email';
+  session.authProvider = normalizeAuthProvider(session.authProvider, 'email');
+  if (typeof session.hasPassword !== 'boolean') {
+    session.hasPassword = true;
+  }
   session.rememberMe = rememberMe;
   saveAuthSession(session, rememberMe);
   return session;
@@ -282,7 +311,10 @@ export async function loginWithSocial(
       birthDate: birthDate || null,
     }),
   });
-  session.authProvider = provider ? (provider.toLowerCase() as 'google' | 'facebook') : 'social';
+  const fallbackProvider: AuthSession['authProvider'] = provider
+    ? (provider.toLowerCase() as 'google' | 'facebook')
+    : 'social';
+  session.authProvider = normalizeAuthProvider(session.authProvider, fallbackProvider);
   session.rememberMe = rememberMe;
   saveAuthSession(session, rememberMe);
   return session;
@@ -301,7 +333,10 @@ export async function registerAccount(
       birthDate: payload.birthDate,
     }),
   });
-  session.authProvider = 'email';
+  session.authProvider = normalizeAuthProvider(session.authProvider, 'email');
+  if (typeof session.hasPassword !== 'boolean') {
+    session.hasPassword = true;
+  }
   session.rememberMe = rememberMe;
   saveAuthSession(session, rememberMe);
   return session;
@@ -343,6 +378,15 @@ export async function confirmPasswordReset(
   });
 }
 
+export function markSessionBiometricVerified(session: AuthSession): AuthSession {
+  const updated: AuthSession = {
+    ...session,
+    biometricSessionVerified: true,
+  };
+  saveAuthSession(updated, Boolean(updated.rememberMe));
+  return updated;
+}
+
 export async function refreshSession(
   refreshToken: string,
   expectedGen: number = authSessionGeneration
@@ -355,8 +399,17 @@ export async function refreshSession(
   if (expectedGen !== authSessionGeneration) {
     throw new ApiError('Sessão encerrada durante a renovação.', 401, 'SESSION_LOGGED_OUT');
   }
-  if (previousSession?.authProvider) {
+  const normalizedFromServer = normalizeAuthProvider(session.authProvider);
+  if (normalizedFromServer) {
+    session.authProvider = normalizedFromServer;
+  } else if (previousSession?.authProvider) {
     session.authProvider = previousSession.authProvider;
+  }
+  if (typeof session.hasPassword !== 'boolean' && typeof previousSession?.hasPassword === 'boolean') {
+    session.hasPassword = previousSession.hasPassword;
+  }
+  if (previousSession?.biometricSessionVerified) {
+    session.biometricSessionVerified = true;
   }
   const rememberMe = Boolean(previousSession?.rememberMe);
   session.rememberMe = rememberMe;
@@ -386,17 +439,13 @@ export async function deleteAccountDefinitively(
   session: AuthSession,
   password?: string
 ): Promise<void> {
-  await requestJson<void>(
-    '/api/v1/auth/account',
-    {
-      method: 'DELETE',
-      body: JSON.stringify({
-        password: password || null,
-        confirmedViaDefensiveModal: true,
-      }),
-    },
-    session.accessToken
-  );
+  await authedJson<void>(session, '/api/v1/auth/account', {
+    method: 'DELETE',
+    body: JSON.stringify({
+      password: password || null,
+      confirmedViaDefensiveModal: true,
+    }),
+  });
   clearAuthSession();
   clearUserProfile();
 }

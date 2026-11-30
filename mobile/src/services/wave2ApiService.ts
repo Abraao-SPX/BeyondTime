@@ -7,7 +7,12 @@
 import { Client, type IMessage } from '@stomp/stompjs';
 import * as FileSystem from 'expo-file-system';
 import { Platform } from 'react-native';
-import { ApiError, refreshSession, type AuthSession } from './authService';
+import {
+  ApiError,
+  refreshSessionWithLock,
+  type AuthSession,
+} from './authService';
+import { API_BASE_URL, resolveApiAssetUrl } from '../config/env';
 import {
   base64ToBytes,
   bytesToBase64,
@@ -26,19 +31,7 @@ import type {
   SendMessageOptions,
 } from '../types/social';
 
-export const API_BASE_URL = (
-  process.env.EXPO_PUBLIC_API_BASE_URL || 'http://localhost:8080'
-).replace(/\/+$/, '');
-
-export function resolveApiAssetUrl(url?: string | null): string {
-  if (!url || !url.trim()) return '';
-  const trimmed = url.trim();
-  if (/^https?:\/\//i.test(trimmed) || trimmed.startsWith('data:')) {
-    return trimmed;
-  }
-  const normalizedPath = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
-  return `${API_BASE_URL}${normalizedPath}`;
-}
+export { API_BASE_URL, resolveApiAssetUrl };
 
 export function getWebSocketChatUrl(): string {
   const wsBase = API_BASE_URL.replace(/^https:/i, 'wss:').replace(/^http:/i, 'ws:');
@@ -207,6 +200,39 @@ export interface ChatMediaUploadResponseDto {
   sizeBytes: number;
 }
 
+export interface AntifraudCheckResponseDto {
+  alert: boolean;
+  riskLabel: string;
+  confidencePercent: number;
+  educationalTitle: string | null;
+  educationalMessage: string | null;
+  strikeCountInConversation?: number;
+  escalatedWarning?: boolean;
+  senderPreventivelySuspended?: boolean;
+  auditTicketCode?: string | null;
+}
+
+export interface CreateModerationReportDto {
+  reportedUserId: string;
+  conversationId?: string | null;
+  reasonCode: string;
+  description?: string | null;
+  confirmedViaModal?: boolean;
+  alsoBlock?: boolean;
+}
+
+export interface ModerationReportResponseDto {
+  reportId: string;
+  auditTicketCode: string;
+  reportedUserId: string;
+  conversationId?: string | null;
+  reasonCode: string;
+  preventiveFreezeApplied: boolean;
+  blockedApplied: boolean;
+  status: string;
+  createdAt: string;
+}
+
 // ==========================================================================
 // Helper HTTP autenticado (Authorization: Bearer <accessToken> + refresh 401)
 // ==========================================================================
@@ -216,26 +242,6 @@ interface ProblemDetailPayload {
   title?: string;
   code?: string;
   errors?: Record<string, string>;
-}
-
-let inFlightRefreshPromise: Promise<AuthSession | null> | null = null;
-
-async function tryRefreshAuthSession(session: AuthSession): Promise<AuthSession | null> {
-  if (!session.refreshToken) return null;
-  if (!inFlightRefreshPromise) {
-    inFlightRefreshPromise = refreshSession(session.refreshToken)
-      .then((refreshed) => {
-        session.accessToken = refreshed.accessToken;
-        session.refreshToken = refreshed.refreshToken;
-        session.expiresInSeconds = refreshed.expiresInSeconds;
-        return refreshed;
-      })
-      .catch(() => null)
-      .finally(() => {
-        inFlightRefreshPromise = null;
-      });
-  }
-  return inFlightRefreshPromise;
 }
 
 async function fetchWithAutoRefresh(
@@ -257,7 +263,7 @@ async function fetchWithAutoRefresh(
 
   let response = await execute(session.accessToken);
   if (response.status === 401 && session.refreshToken) {
-    const refreshed = await tryRefreshAuthSession(session);
+    const refreshed = await refreshSessionWithLock(session);
     if (refreshed?.accessToken) {
       response = await execute(refreshed.accessToken);
     }
@@ -606,6 +612,60 @@ export async function createBlockContact(
 export async function deleteBlockContact(session: AuthSession, id: string): Promise<void> {
   await authedRequest<void>(session, `/api/v1/blocks/${encodeURIComponent(id)}`, {
     method: 'DELETE',
+  });
+}
+
+// ==========================================================================
+// Endpoints RF-12 (Denúncia Rápida, Moderação Preventiva e ML Anti-Fraude)
+// ==========================================================================
+
+export async function checkChatMessageAntifraud(
+  session: AuthSession,
+  text: string,
+  context?: { conversationId?: string; messageId?: string }
+): Promise<AntifraudCheckResponseDto | null> {
+  const normalized = text.trim();
+  if (normalized.length < 6) {
+    return null;
+  }
+
+  try {
+    return await authedRequest<AntifraudCheckResponseDto>(session, '/api/v1/chat/antifraud/check', {
+      method: 'POST',
+      body: JSON.stringify({
+        text: normalized.slice(0, 4000),
+        conversationId: context?.conversationId ?? null,
+        messageId: context?.messageId ?? null,
+      }),
+    });
+  } catch {
+    // Análise anti-fraude é assíncrona e resiliente: nunca trava nem interrompe o chat
+    return null;
+  }
+}
+
+export async function createModerationReport(
+  session: AuthSession,
+  payload: CreateModerationReportDto
+): Promise<ModerationReportResponseDto> {
+  return authedRequest<ModerationReportResponseDto>(session, '/api/v1/moderation/reports', {
+    method: 'POST',
+    body: JSON.stringify({
+      reportedUserId: payload.reportedUserId,
+      conversationId: payload.conversationId ?? null,
+      reasonCode: payload.reasonCode,
+      description: payload.description?.trim() || null,
+      confirmedViaModal: payload.confirmedViaModal ?? true,
+      alsoBlock: payload.alsoBlock ?? true,
+    }),
+  });
+}
+
+export async function listMyModerationReports(
+  session: AuthSession
+): Promise<ModerationReportResponseDto[]> {
+  return authedRequest<ModerationReportResponseDto[]>(session, '/api/v1/moderation/reports/me', {
+    method: 'GET',
   });
 }
 

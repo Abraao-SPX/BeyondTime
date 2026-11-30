@@ -1,16 +1,11 @@
-const fs = require('fs');
-const path = require('path');
-
 /**
- * Configuração dinâmica do Expo (AUD-008 / AUD-009):
+ * Configuração dinâmica do Expo (AUD-008 / INFRA-04 / MOB-02):
  * - usesCleartextTraffic fica habilitado APENAS em APP_ENV=development (falso em preview/production).
- * - googleServicesFile é anexado apenas quando o arquivo existe localmente ou via segredo EAS.
+ * - O app mobile usa a ponte web /mobile-auth sem SDK nativo do Firebase; portanto não injeta
+ *   android.googleServicesFile com caminhos locais no manifesto EAS.
  */
 module.exports = ({ config }) => {
   const isDevEnv = process.env.APP_ENV === 'development';
-  const googleServicesPath =
-    process.env.GOOGLE_SERVICES_JSON || path.resolve(__dirname, 'google-services.json');
-  const hasGoogleServices = fs.existsSync(googleServicesPath);
 
   const plugins = (config.plugins || []).map((plugin) => {
     if (Array.isArray(plugin) && plugin[0] === 'expo-build-properties') {
@@ -31,15 +26,35 @@ module.exports = ({ config }) => {
   const androidConfig = {
     ...(config.android || {}),
   };
-  if (hasGoogleServices) {
-    androidConfig.googleServicesFile = googleServicesPath;
-  } else {
-    delete androidConfig.googleServicesFile;
-  }
+  delete androidConfig.googleServicesFile;
 
-  return {
+  const customProjectId = (process.env.EXPO_EAS_PROJECT_ID || '').trim();
+  const customSlug = (process.env.EXPO_SLUG || '').trim();
+  const customOwner = (process.env.EXPO_OWNER || '').trim();
+
+  const nextConfig = {
     ...config,
+    ...(customSlug ? { slug: customSlug } : {}),
+    ...(customOwner ? { owner: customOwner } : {}),
     android: androidConfig,
     plugins,
   };
+
+  if (customProjectId) {
+    nextConfig.extra = {
+      ...(config.extra || {}),
+      eas: {
+        ...((config.extra && config.extra.eas) || {}),
+        projectId: customProjectId,
+      },
+    };
+    if (config.updates) {
+      nextConfig.updates = {
+        ...config.updates,
+        url: `https://u.expo.dev/${customProjectId}`,
+      };
+    }
+  }
+
+  return nextConfig;
 };
