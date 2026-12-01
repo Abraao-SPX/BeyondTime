@@ -120,10 +120,49 @@ class MandatoryComplianceGateIntegrationTest {
                         ))))
                 .andExpect(status().isOk());
 
-        // 4. Ainda sem biometria facial -> bloqueio 403 BIOMETRIC_ENROLLMENT_REQUIRED no servidor
+        // 4. Ainda sem biometria facial -> bloqueio 403 BIOMETRIC_ENROLLMENT_REQUIRED no servidor (Discovery, Chat e IA)
         mockMvc.perform(get("/api/v1/discovery").header(HttpHeaders.AUTHORIZATION, regBearer))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value(MandatoryAccountComplianceService.CODE_BIOMETRIC_ENROLLMENT_REQUIRED));
+
+        mockMvc.perform(get("/api/v1/chat/conversations").header(HttpHeaders.AUTHORIZATION, regBearer))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(MandatoryAccountComplianceService.CODE_BIOMETRIC_ENROLLMENT_REQUIRED));
+
+        mockMvc.perform(post("/api/v1/ai/icebreaker")
+                        .header(HttpHeaders.AUTHORIZATION, regBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"conversationId\":\"" + UUID.randomUUID() + "\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(MandatoryAccountComplianceService.CODE_BIOMETRIC_ENROLLMENT_REQUIRED));
+
+        // 4b. Simula redução de hobbies abaixo do mínimo (< 3) diretamente no banco -> bloqueio 403 HOBBIES_REQUIREMENT_NOT_MET
+        UUID profileId = jdbcTemplate.queryForObject(
+                "SELECT id FROM profiles WHERE user_id = ?",
+                UUID.class,
+                regAuth.userId()
+        );
+        jdbcTemplate.update(
+                "DELETE FROM profile_hobbies WHERE profile_id = ? AND hobby_id = (SELECT MIN(hobby_id) FROM profile_hobbies WHERE profile_id = ?)",
+                profileId,
+                profileId
+        );
+        mockMvc.perform(get("/api/v1/discovery").header(HttpHeaders.AUTHORIZATION, regBearer))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(MandatoryAccountComplianceService.CODE_HOBBIES_REQUIREMENT_NOT_MET));
+
+        // Restaura os 3 hobbies válidos via endpoint oficial RF-03
+        mockMvc.perform(put("/api/v1/profiles/me")
+                        .header(HttpHeaders.AUTHORIZATION, regBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "fullName", "Clara Menezes",
+                                "city", "Aracaju (SE)",
+                                "goal", "Amizade",
+                                "bio", "Adoro música e caminhadas.",
+                                "hobbies", List.of("forro-tradicional", "caminhada-orla", "jardinagem")
+                        ))))
+                .andExpect(status().isOk());
 
         // 5. Conclui biometria facial -> banco grava Selo 50+ e auth_sessions.biometric_verified_at
         mockMvc.perform(post("/api/v1/profiles/me/verify-biometrics")
@@ -195,6 +234,23 @@ class MandatoryComplianceGateIntegrationTest {
 
         mockMvc.perform(get("/api/v1/discovery").header(HttpHeaders.AUTHORIZATION, loginBearer))
                 .andExpect(status().isOk());
+
+        // 11. RF-14: Exclusão definitiva limpa auth_sessions sem erro de FK e invalida a sessão imediatamente
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete("/api/v1/auth/account")
+                        .header(HttpHeaders.AUTHORIZATION, loginBearer)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "password", password,
+                                "confirmedViaDefensiveModal", true
+                        ))))
+                .andExpect(status().isNoContent());
+
+        Integer remainingSessions = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM auth_sessions WHERE user_id = ?",
+                Integer.class,
+                loginAuth.userId()
+        );
+        assertThat(remainingSessions).isZero();
     }
 
     @Test

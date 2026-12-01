@@ -6,6 +6,7 @@ import br.com.beyondtime.auth.domain.UserStatus;
 import br.com.beyondtime.auth.repository.UserRepository;
 import br.com.beyondtime.shared.security.AuthenticatedUser;
 import br.com.beyondtime.shared.security.JwtService;
+import br.com.beyondtime.shared.security.MandatoryAccountComplianceService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.messaging.Message;
@@ -140,6 +141,31 @@ class ChatWebSocketSecurityInterceptorTest {
                 buildFrame(StompCommand.SUBSCRIBE, "/user/queue/messages", principal), channel))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("inativa");
+    }
+
+    @Test
+    void deveRecusarConnectStompQuandoConformidadeObrigatoriaPendenteNoBanco() {
+        User activeUser = new User("pendente@beyondtime.test", null, "hash", LocalDate.of(1960, 1, 1));
+        AuthenticatedUser principal = new AuthenticatedUser(activeUser.getId(), activeUser.getEmail(), UserRole.USER, UUID.randomUUID());
+        MandatoryAccountComplianceService complianceService = mock(MandatoryAccountComplianceService.class);
+
+        when(jwtService.parseAccessToken("tok-pendente")).thenReturn(principal);
+        when(userRepository.findById(activeUser.getId())).thenReturn(Optional.of(activeUser));
+        when(complianceService.isCompliant(principal)).thenReturn(false);
+
+        ChatWebSocketConfig gatedConfig = new ChatWebSocketConfig(
+                jwtService, userRepository, complianceService, "http://localhost:5173"
+        );
+        ChannelInterceptor gatedInterceptor = gatedConfig.createSecurityChannelInterceptor();
+
+        StompHeaderAccessor accessor = StompHeaderAccessor.create(StompCommand.CONNECT);
+        accessor.addNativeHeader("Authorization", "Bearer tok-pendente");
+        accessor.setLeaveMutable(true);
+        Message<byte[]> msg = MessageBuilder.createMessage(new byte[0], accessor.getMessageHeaders());
+
+        assertThatThrownBy(() -> gatedInterceptor.preSend(msg, channel))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("reconhecimento facial obrigatório");
     }
 
     private Message<byte[]> buildFrame(StompCommand command, String destination, StompUserPrincipal principal) {
