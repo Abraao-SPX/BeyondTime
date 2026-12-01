@@ -15,6 +15,7 @@ interface SimplifiedChatRF07Props {
   ) => Promise<boolean> | boolean | void;
   onRequestBlock: (thread: ChatThread) => void;
   onRequestReport: (thread: ChatThread, suggestedRiskLabel?: string) => void;
+  onRequestIcebreakers?: (thread: ChatThread) => Promise<string[]>;
   onGoToDiscover: () => void;
 }
 
@@ -109,6 +110,7 @@ export function SimplifiedChatRF07({
   onSendMessage,
   onRequestBlock,
   onRequestReport,
+  onRequestIcebreakers,
   onGoToDiscover,
 }: SimplifiedChatRF07Props) {
   const [draftByContact, setDraftByContact] = useState<Record<string, string>>({});
@@ -125,10 +127,14 @@ export function SimplifiedChatRF07({
   const [mediaNotice, setMediaNotice] = useState<string | null>(null);
   const [unplayableAudioIds, setUnplayableAudioIds] = useState<Record<string, boolean>>({});
   const [dismissedAlertIds, setDismissedAlertIds] = useState<Record<string, boolean>>({});
+  const [aiSuggestionsByContact, setAiSuggestionsByContact] = useState<Record<string, string[]>>({});
+  const [isLoadingIcebreakers, setIsLoadingIcebreakers] = useState(false);
+  const [icebreakerError, setIcebreakerError] = useState<string | null>(null);
   const sendingBlocked = isSending || isSendingDisabled;
 
   const isMountedRef = useRef(true);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const messageInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
@@ -136,6 +142,7 @@ export function SimplifiedChatRF07({
   const recordingTimerRef = useRef<number | null>(null);
   const cancelRecordingFlagRef = useRef(false);
   const recordingSecondsRef = useRef(0);
+  const isStartingRecordingRef = useRef(false);
 
   const activeThread =
     threads.find((item) => item.contactId === activeThreadId) ?? threads[0] ?? null;
@@ -166,10 +173,20 @@ export function SimplifiedChatRF07({
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      cancelRecordingFlagRef.current = true;
       if (recordingTimerRef.current !== null) {
         window.clearInterval(recordingTimerRef.current);
+        recordingTimerRef.current = null;
+      }
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {
+          // ignora se já finalizado
+        }
       }
       streamRef.current?.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
     };
   }, []);
 
@@ -239,14 +256,47 @@ export function SimplifiedChatRF07({
     }
   }
 
-  async function handleIcebreakerClick(contactId: string, suggestion: string) {
+  function handleIcebreakerClick(contactId: string, suggestion: string) {
     if (sendingBlocked) return;
-    setIsSending(true);
+    // RF-10: preenche com 1 toque sem nunca enviar automaticamente sem confirmação
+    setDraftForContact(contactId, suggestion);
+    setIcebreakerError(null);
+    window.setTimeout(() => {
+      messageInputRef.current?.focus();
+    }, 30);
+  }
+
+  async function handleRequestBeyondAssistant() {
+    if (!activeThread || isLoadingIcebreakers || sendingBlocked) return;
+    const contactId = activeThread.contactId;
+    setIsLoadingIcebreakers(true);
+    setIcebreakerError(null);
     try {
-      await onSendMessage(contactId, suggestion);
+      let suggestions: string[] = [];
+      if (onRequestIcebreakers) {
+        suggestions = await onRequestIcebreakers(activeThread);
+      }
+      if (!suggestions || suggestions.length === 0) {
+        suggestions = buildIcebreakerSuggestions(activeThread);
+      }
+      if (isMountedRef.current) {
+        setAiSuggestionsByContact((prev) => ({
+          ...prev,
+          [contactId]: suggestions.slice(0, 3),
+        }));
+      }
+    } catch {
+      const localFallback = buildIcebreakerSuggestions(activeThread);
+      if (isMountedRef.current) {
+        setAiSuggestionsByContact((prev) => ({
+          ...prev,
+          [contactId]: localFallback.slice(0, 3),
+        }));
+        setIcebreakerError(null);
+      }
     } finally {
       if (isMountedRef.current) {
-        setIsSending(false);
+        setIsLoadingIcebreakers(false);
       }
     }
   }
@@ -304,7 +354,16 @@ export function SimplifiedChatRF07({
   }
 
   async function handleStartRecording() {
-    if (!activeThread || sendingBlocked) return;
+    if (
+      !activeThread ||
+      sendingBlocked ||
+      isRecording ||
+      isStartingRecordingRef.current ||
+      streamRef.current ||
+      mediaRecorderRef.current
+    ) {
+      return;
+    }
     setMediaNotice(null);
 
     if (
@@ -319,6 +378,7 @@ export function SimplifiedChatRF07({
       return;
     }
 
+    isStartingRecordingRef.current = true;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       if (!isMountedRef.current) {
@@ -416,6 +476,8 @@ export function SimplifiedChatRF07({
           'Não foi possível acessar o microfone. Verifique a permissão no navegador e tente novamente.'
         );
       }
+    } finally {
+      isStartingRecordingRef.current = false;
     }
   }
 
@@ -837,6 +899,63 @@ export function SimplifiedChatRF07({
               tabIndex={-1}
             />
 
+            {activeContactId && !isRecording && (
+              <div className="wa-icebreaker-bar" aria-label="Assistente Quebra-Gelo BeyondAssistant">
+                <div className="wa-icebreaker-bar__top">
+                  <button
+                    type="button"
+                    className="btn btn--secondary wa-icebreaker-trigger"
+                    disabled={sendingBlocked || isLoadingIcebreakers}
+                    onClick={() => void handleRequestBeyondAssistant()}
+                  >
+                    {isLoadingIcebreakers
+                      ? 'Gerando sugestões...'
+                      : 'Sugira uma mensagem quebra-gelo'}
+                  </button>
+                  {aiSuggestionsByContact[activeContactId]?.length ? (
+                    <button
+                      type="button"
+                      className="text-link wa-icebreaker-close"
+                      onClick={() =>
+                        setAiSuggestionsByContact((prev) => {
+                          const next = { ...prev };
+                          delete next[activeContactId];
+                          return next;
+                        })
+                      }
+                    >
+                      Ocultar sugestões
+                    </button>
+                  ) : null}
+                </div>
+                {icebreakerError && (
+                  <p className="wa-icebreaker-hint" role="alert">
+                    {icebreakerError}
+                  </p>
+                )}
+                {aiSuggestionsByContact[activeContactId]?.length ? (
+                  <div className="wa-icebreaker-tray" role="region" aria-label="Sugestões do BeyondAssistant">
+                    <p className="wa-icebreaker-hint">
+                      Toque em uma frase para preencher o campo abaixo (você revisa antes de enviar):
+                    </p>
+                    <div className="chat-icebreakers">
+                      {aiSuggestionsByContact[activeContactId].map((suggestion) => (
+                        <button
+                          key={suggestion}
+                          type="button"
+                          className="chat-icebreaker-btn"
+                          disabled={sendingBlocked}
+                          onClick={() => handleIcebreakerClick(activeContactId, suggestion)}
+                        >
+                          “{suggestion}”
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            )}
+
             {isRecording ? (
               <div className="wa-composer wa-composer--recording" role="status" aria-live="polite">
                 <div className="wa-recording-status">
@@ -915,6 +1034,7 @@ export function SimplifiedChatRF07({
                   Escreva sua mensagem para {activeThread.contactName}
                 </label>
                 <input
+                  ref={messageInputRef}
                   id="chat-message-input"
                   type="text"
                   className="form-input wa-composer__input"

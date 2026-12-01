@@ -13,6 +13,7 @@ import jakarta.persistence.Table;
 
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.util.Locale;
 import java.util.UUID;
 
 @Entity
@@ -62,7 +63,7 @@ public class User {
     }
 
     public User(String email, String phone, String passwordHash, LocalDate birthDate) {
-        this.email = email.trim().toLowerCase();
+        this.email = email.trim().toLowerCase(Locale.ROOT);
         this.phone = (phone != null && !phone.isBlank()) ? phone.trim() : null;
         this.passwordHash = passwordHash;
         this.birthDate = birthDate;

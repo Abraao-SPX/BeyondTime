@@ -114,6 +114,34 @@ class ChatWebSocketSecurityInterceptorTest {
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
+    @Test
+    void deveAutenticarComandoStomp12ERejeitarSendQuandoUsuarioForDesativado() {
+        User user = new User("stomp12@beyondtime.test", null, "hash", LocalDate.of(1960, 1, 1));
+        when(jwtService.parseAccessToken("tok-stomp12"))
+                .thenReturn(new AuthenticatedUser(user.getId(), user.getEmail(), UserRole.USER));
+        when(userRepository.findById(user.getId())).thenReturn(Optional.of(user));
+
+        StompHeaderAccessor stompAcc = StompHeaderAccessor.create(StompCommand.STOMP);
+        stompAcc.addNativeHeader("Authorization", "Bearer tok-stomp12");
+        stompAcc.setLeaveMutable(true);
+        Message<byte[]> stompMsg = MessageBuilder.createMessage(new byte[0], stompAcc.getMessageHeaders());
+
+        interceptor.preSend(stompMsg, channel);
+        assertThat(stompAcc.getUser()).isInstanceOf(StompUserPrincipal.class);
+
+        StompUserPrincipal principal = (StompUserPrincipal) stompAcc.getUser();
+        // Usuário suspenso após handshake -> SEND e SUBSCRIBE devem ser recusados imediatamente
+        user.setStatus(UserStatus.SUSPENDED_PREVENTIVE);
+        assertThatThrownBy(() -> interceptor.preSend(
+                buildFrame(StompCommand.SEND, "/app/chat.send", principal), channel))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("inativa");
+        assertThatThrownBy(() -> interceptor.preSend(
+                buildFrame(StompCommand.SUBSCRIBE, "/user/queue/messages", principal), channel))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("inativa");
+    }
+
     private Message<byte[]> buildFrame(StompCommand command, String destination, StompUserPrincipal principal) {
         StompHeaderAccessor acc = StompHeaderAccessor.create(command);
         acc.setDestination(destination);

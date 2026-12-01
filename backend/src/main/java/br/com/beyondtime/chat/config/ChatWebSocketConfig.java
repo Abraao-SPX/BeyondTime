@@ -92,7 +92,7 @@ public class ChatWebSocketConfig implements WebSocketMessageBrokerConfigurer {
                 }
 
                 StompCommand command = accessor.getCommand();
-                if (StompCommand.CONNECT.equals(command)) {
+                if (StompCommand.CONNECT.equals(command) || StompCommand.STOMP.equals(command)) {
                     String token = extractBearerToken(accessor);
                     if (token == null || token.isBlank()) {
                         log.warn("[BeyondTime Chat STOMP] Conexão rejeitada: header Authorization ausente.");
@@ -117,9 +117,7 @@ public class ChatWebSocketConfig implements WebSocketMessageBrokerConfigurer {
                 }
 
                 if (StompCommand.SEND.equals(command)) {
-                    if (accessor.getUser() == null) {
-                        throw new IllegalArgumentException("Usuário não autenticado para envio STOMP.");
-                    }
+                    ensureActiveStompPrincipal(accessor, "envio");
                     String destination = accessor.getDestination();
                     if (destination == null || !ALLOWED_SEND_DESTINATIONS.contains(destination)) {
                         log.warn("[BeyondTime Chat STOMP] SEND rejeitado para destino não permitido: {}", destination);
@@ -129,9 +127,7 @@ public class ChatWebSocketConfig implements WebSocketMessageBrokerConfigurer {
                 }
 
                 if (StompCommand.SUBSCRIBE.equals(command)) {
-                    if (accessor.getUser() == null) {
-                        throw new IllegalArgumentException("Usuário não autenticado para assinatura STOMP.");
-                    }
+                    ensureActiveStompPrincipal(accessor, "assinatura");
                     String destination = accessor.getDestination();
                     if (destination == null || !ALLOWED_SUBSCRIBE_DESTINATIONS.contains(destination)) {
                         log.warn("[BeyondTime Chat STOMP] SUBSCRIBE rejeitado para destino não permitido: {}", destination);
@@ -143,6 +139,21 @@ public class ChatWebSocketConfig implements WebSocketMessageBrokerConfigurer {
                 return message;
             }
         };
+    }
+
+    private void ensureActiveStompPrincipal(StompHeaderAccessor accessor, String action) {
+        if (accessor.getUser() == null) {
+            throw new IllegalArgumentException("Usuário não autenticado para " + action + " STOMP.");
+        }
+        if (accessor.getUser() instanceof StompUserPrincipal principal) {
+            boolean active = userRepository.findById(principal.userId())
+                    .map(User::isActive)
+                    .orElse(false);
+            if (!active) {
+                log.warn("[BeyondTime Chat STOMP] {} rejeitado: usuário inativo ou excluído.", action);
+                throw new IllegalArgumentException("Conta inativa ou excluída não pode utilizar o chat.");
+            }
+        }
     }
 
     private String extractBearerToken(StompHeaderAccessor accessor) {

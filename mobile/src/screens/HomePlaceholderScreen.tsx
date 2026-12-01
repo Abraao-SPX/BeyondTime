@@ -1,9 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import {
   Alert,
+  KeyboardAvoidingView,
   Linking,
   Modal,
+  Platform,
   ScrollView,
+  Share,
   StyleSheet,
   Text,
   TextInput,
@@ -22,10 +25,12 @@ import {
 import { SusEvaluationModal } from '../components/SusEvaluationModal';
 import { HOBBIES_CATALOG } from '../constants/hobbiesTaxonomy';
 import {
+  ApiError,
   fetchMySusEvaluations,
   type AuthSession,
   type SusEvaluationResponse,
 } from '../services/authService';
+import type { LgpdExportResponseDto } from '../services/wave2ApiService';
 import { SUPPORT_EMAIL, TOUCH_TARGET_MIN } from '../theme/theme';
 import { useTheme } from '../theme/ThemeContext';
 import type { OnboardingData } from '../types/onboarding';
@@ -35,9 +40,11 @@ interface HomePlaceholderScreenProps {
   authSession?: AuthSession | null;
   userData: OnboardingData;
   isSocialAccount?: boolean;
+  requiresPasswordForDelete?: boolean;
   blockedContacts?: BlockedContactMobile[];
   onUnblockContact?: (id: string) => void;
   onRepeatFacialVerification: () => void;
+  onExportLgpdData?: () => Promise<LgpdExportResponseDto | null>;
   onSignOut: () => void;
   onDeleteAccount?: (password?: string) => Promise<void>;
 }
@@ -48,20 +55,39 @@ export function HomePlaceholderScreen({
   authSession = null,
   userData,
   isSocialAccount = false,
+  requiresPasswordForDelete,
   blockedContacts,
   onUnblockContact,
   onRepeatFacialVerification,
+  onExportLgpdData,
   onSignOut,
   onDeleteAccount,
 }: HomePlaceholderScreenProps) {
-  const { palette, isDark, toggleTheme, fontScale, cycleFontScale, fs } = useTheme();
+  const {
+    palette,
+    isDark,
+    highContrast,
+    toggleTheme,
+    toggleHighContrast,
+    fontScale,
+    cycleFontScale,
+    fs,
+  } = useTheme();
   const [showDeleteModal, setShowDeleteModal] = useState(false);
+  const [showLgpdModal, setShowLgpdModal] = useState(false);
+  const [lgpdExport, setLgpdExport] = useState<LgpdExportResponseDto | null>(null);
+  const [isLoadingLgpd, setIsLoadingLgpd] = useState(false);
+  const [lgpdError, setLgpdError] = useState<string | null>(null);
   const [deletePassword, setDeletePassword] = useState('');
   const [deleteCountdown, setDeleteCountdown] = useState(DELETE_COUNTDOWN_SECONDS);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [showSusModal, setShowSusModal] = useState(false);
   const [latestSus, setLatestSus] = useState<SusEvaluationResponse | null>(null);
+  const [passwordRequiredOverride, setPasswordRequiredOverride] = useState(false);
+
+  const mustProvidePassword =
+    (requiresPasswordForDelete ?? !isSocialAccount) || passwordRequiredOverride;
 
   useEffect(() => {
     if (!authSession) return;
@@ -90,6 +116,7 @@ export function HomePlaceholderScreen({
         return prev - 1;
       });
     }, 1000);
+
     return () => clearInterval(timer);
   }, [showDeleteModal]);
 
@@ -104,22 +131,34 @@ export function HomePlaceholderScreen({
 
   const handleConfirmDeleteAccount = async () => {
     if (!onDeleteAccount || isDeleting || deleteCountdown > 0) return;
-    if (!isSocialAccount && !deletePassword.trim()) {
+    if (mustProvidePassword && !deletePassword.trim()) {
       setDeleteError('Por segurança, digite sua senha atual para confirmar a exclusão.');
       return;
     }
     setDeleteError(null);
     setIsDeleting(true);
     try {
-      await onDeleteAccount(isSocialAccount ? undefined : deletePassword);
+      await onDeleteAccount(mustProvidePassword ? deletePassword : undefined);
       setShowDeleteModal(false);
       setDeletePassword('');
+      setPasswordRequiredOverride(false);
     } catch (err: unknown) {
-      setDeleteError(
-        err instanceof Error
-          ? err.message
-          : 'Não foi possível excluir sua conta agora. Tente novamente.'
-      );
+      if (err instanceof ApiError && err.code === 'INVALID_PASSWORD_FOR_DELETION') {
+        if (!mustProvidePassword) {
+          setPasswordRequiredOverride(true);
+          setDeleteError(
+            'Esta conta possui uma senha cadastrada. Por segurança, informe sua senha atual abaixo para confirmar a exclusão.'
+          );
+        } else {
+          setDeleteError(err.message || 'Senha incorreta. Confira sua senha atual e tente novamente.');
+        }
+      } else {
+        setDeleteError(
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível excluir sua conta agora. Tente novamente.'
+        );
+      }
     } finally {
       setIsDeleting(false);
     }
@@ -152,6 +191,33 @@ export function HomePlaceholderScreen({
           >
             <Text style={[styles.smallA11yText, { color: palette.textPrimary }]}>
               Aa {Math.round(fontScale * 100)}%
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            onPress={toggleHighContrast}
+            accessibilityRole="button"
+            accessibilityLabel={
+              highContrast
+                ? 'Desativar modo de alto contraste AAA'
+                : 'Ativar modo de alto contraste AAA'
+            }
+            accessibilityState={{ selected: highContrast }}
+            style={[
+              styles.smallA11yBtn,
+              {
+                backgroundColor: highContrast ? palette.primary : palette.background,
+                borderColor: highContrast ? palette.borderStrong : palette.border,
+              },
+            ]}
+          >
+            <Text
+              style={[
+                styles.smallA11yText,
+                { color: highContrast ? palette.textOnPrimary : palette.textPrimary },
+              ]}
+            >
+              {highContrast ? 'AAA Ativo' : 'Alto Contraste'}
             </Text>
           </TouchableOpacity>
 
@@ -347,6 +413,33 @@ export function HomePlaceholderScreen({
             iconLeft={<CameraIcon size={20} color={palette.textOnPrimary} />}
           />
 
+          {onExportLgpdData ? (
+            <AccessibleButton
+              label={isLoadingLgpd ? 'Carregando dados LGPD...' : 'Meus dados e exportação JSON (LGPD)'}
+              variant="secondary"
+              disabled={isLoadingLgpd}
+              onPress={async () => {
+                setIsLoadingLgpd(true);
+                setLgpdError(null);
+                try {
+                  const data = await onExportLgpdData();
+                  if (data) {
+                    setLgpdExport(data);
+                    setShowLgpdModal(true);
+                  } else {
+                    setLgpdError('Não foi possível obter seus dados LGPD agora.');
+                  }
+                } catch {
+                  setLgpdError('Não foi possível carregar seus dados LGPD agora. Tente novamente.');
+                  setShowLgpdModal(true);
+                } finally {
+                  setIsLoadingLgpd(false);
+                }
+              }}
+              iconLeft={<ShieldCheckIcon size={20} color={palette.primaryText} />}
+            />
+          ) : null}
+
           <AccessibleButton
             label="Falar com o suporte por e-mail"
             variant="secondary"
@@ -367,6 +460,7 @@ export function HomePlaceholderScreen({
               onPress={() => {
                 setDeletePassword('');
                 setDeleteError(null);
+                setPasswordRequiredOverride(false);
                 setShowDeleteModal(true);
               }}
             />
@@ -388,12 +482,10 @@ export function HomePlaceholderScreen({
       ) : null}
 
       <Modal
-        visible={showDeleteModal}
+        visible={showLgpdModal}
         transparent
         animationType="fade"
-        onRequestClose={() => {
-          if (!isDeleting) setShowDeleteModal(false);
-        }}
+        onRequestClose={() => setShowLgpdModal(false)}
       >
         <View
           style={{
@@ -410,86 +502,191 @@ export function HomePlaceholderScreen({
               padding: 20,
               borderWidth: 1,
               borderColor: palette.border,
-              gap: 14,
+              maxHeight: '85%',
+              gap: 12,
             }}
           >
             <Text style={{ color: palette.textPrimary, fontSize: fs(20), fontWeight: '700' }}>
-              Excluir conta definitivamente?
+              Portal de Privacidade (LGPD)
             </Text>
-            <Text style={{ color: palette.textSecondary, fontSize: fs(15), lineHeight: fs(22) }}>
-              Esta ação apaga seu perfil, conversas, fotos e dados pessoais de forma permanente e não pode ser desfeita.
+            <Text style={{ color: palette.textSecondary, fontSize: fs(14), lineHeight: fs(20) }}>
+              Cópia estruturada em JSON dos seus dados pessoais (Art. 18 da LGPD). Senhas e chaves
+              privadas nunca são incluídas.
             </Text>
 
-            {isSocialAccount ? (
-              <View
+            {lgpdError ? (
+              <Text style={{ color: palette.errorText, fontSize: fs(14) }}>{lgpdError}</Text>
+            ) : null}
+
+            {lgpdExport ? (
+              <ScrollView
                 style={{
-                  backgroundColor: palette.primarySoft,
-                  borderColor: palette.border,
-                  borderWidth: 1,
+                  maxHeight: 280,
+                  backgroundColor: palette.background,
                   borderRadius: 12,
                   padding: 12,
+                  borderWidth: 1,
+                  borderColor: palette.border,
                 }}
               >
                 <Text
+                  selectable
                   style={{
                     color: palette.textPrimary,
-                    fontSize: fs(15),
-                    lineHeight: fs(22),
+                    fontSize: fs(12),
+                    lineHeight: fs(18),
+                    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
                   }}
                 >
-                  Contas conectadas via Google ou Facebook não exigem senha. Aguarde a contagem de
-                  segurança e toque no botão abaixo para confirmar.
+                  {JSON.stringify(lgpdExport, null, 2)}
                 </Text>
-              </View>
-            ) : (
-              <TextInput
-                value={deletePassword}
-                onChangeText={(t) => {
-                  setDeletePassword(t);
-                  setDeleteError(null);
-                }}
-                secureTextEntry
-                maxLength={72}
-                placeholder="Digite sua senha atual para confirmar"
-                placeholderTextColor={palette.textMuted}
-                accessibilityLabel="Senha atual para confirmar exclusão da conta"
-                style={{
-                  minHeight: TOUCH_TARGET_MIN,
-                  borderWidth: 1.5,
-                  borderColor: palette.borderStrong,
-                  borderRadius: 12,
-                  paddingHorizontal: 14,
-                  color: palette.textPrimary,
-                  backgroundColor: palette.background,
-                  fontSize: fs(16),
+              </ScrollView>
+            ) : null}
+
+            {lgpdExport ? (
+              <AccessibleButton
+                label="Compartilhar / Salvar arquivo JSON"
+                variant="primary"
+                onPress={async () => {
+                  try {
+                    await Share.share({
+                      title: 'beyondtime-meus-dados-lgpd.json',
+                      message: JSON.stringify(lgpdExport, null, 2),
+                    });
+                  } catch {
+                    Alert.alert('Aviso', 'Não foi possível abrir o compartilhamento agora.');
+                  }
                 }}
               />
-            )}
-
-            {deleteError ? (
-              <Text style={{ color: palette.errorText, fontSize: fs(14) }}>{deleteError}</Text>
             ) : null}
 
             <AccessibleButton
-              label="Cancelar e manter minha conta"
-              variant="primary"
-              disabled={isDeleting}
-              onPress={() => setShowDeleteModal(false)}
-            />
-
-            <AccessibleButton
-              label={
-                deleteCountdown > 0
-                  ? `Aguarde ${deleteCountdown}s para confirmar exclusão`
-                  : 'Confirmar exclusão definitiva'
-              }
+              label="Fechar"
               variant="outline"
-              loading={isDeleting}
-              disabled={deleteCountdown > 0 || isDeleting}
-              onPress={() => void handleConfirmDeleteAccount()}
+              onPress={() => setShowLgpdModal(false)}
             />
           </View>
         </View>
+      </Modal>
+
+      <Modal
+        visible={showDeleteModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (!isDeleting) {
+            setShowDeleteModal(false);
+            setPasswordRequiredOverride(false);
+          }
+        }}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          style={{
+            flex: 1,
+            backgroundColor: 'rgba(0,0,0,0.65)',
+          }}
+        >
+          <ScrollView
+            contentContainerStyle={{
+              flexGrow: 1,
+              justifyContent: 'center',
+              padding: 20,
+            }}
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
+          >
+            <View
+              style={{
+                backgroundColor: palette.surface,
+                borderRadius: 18,
+                padding: 20,
+                borderWidth: 1,
+                borderColor: palette.border,
+                gap: 14,
+              }}
+            >
+              <Text style={{ color: palette.textPrimary, fontSize: fs(20), fontWeight: '700' }}>
+                Excluir conta definitivamente?
+              </Text>
+              <Text style={{ color: palette.textSecondary, fontSize: fs(15), lineHeight: fs(22) }}>
+                Esta ação apaga seu perfil, conversas, fotos e dados pessoais de forma permanente e não pode ser desfeita.
+              </Text>
+
+              {!mustProvidePassword ? (
+                <View
+                  style={{
+                    backgroundColor: palette.primarySoft,
+                    borderColor: palette.border,
+                    borderWidth: 1,
+                    borderRadius: 12,
+                    padding: 12,
+                  }}
+                >
+                  <Text
+                    style={{
+                      color: palette.textPrimary,
+                      fontSize: fs(15),
+                      lineHeight: fs(22),
+                    }}
+                  >
+                    Contas conectadas via Google ou Facebook não exigem senha. Aguarde a contagem de
+                    segurança e toque no botão abaixo para confirmar.
+                  </Text>
+                </View>
+              ) : (
+                <TextInput
+                  value={deletePassword}
+                  onChangeText={(t) => {
+                    setDeletePassword(t);
+                    setDeleteError(null);
+                  }}
+                  secureTextEntry
+                  maxLength={72}
+                  placeholder="Digite sua senha atual para confirmar"
+                  placeholderTextColor={palette.textMuted}
+                  accessibilityLabel="Senha atual para confirmar exclusão da conta"
+                  style={{
+                    minHeight: TOUCH_TARGET_MIN,
+                    borderWidth: 1.5,
+                    borderColor: palette.borderStrong,
+                    borderRadius: 12,
+                    paddingHorizontal: 14,
+                    color: palette.textPrimary,
+                    backgroundColor: palette.background,
+                    fontSize: fs(16),
+                  }}
+                />
+              )}
+
+              {deleteError ? (
+                <Text style={{ color: palette.errorText, fontSize: fs(14) }}>{deleteError}</Text>
+              ) : null}
+
+              <AccessibleButton
+                label="Cancelar e manter minha conta"
+                variant="primary"
+                disabled={isDeleting}
+                onPress={() => {
+                  setShowDeleteModal(false);
+                  setPasswordRequiredOverride(false);
+                }}
+              />
+
+              <AccessibleButton
+                label={
+                  deleteCountdown > 0
+                    ? `Aguarde ${deleteCountdown}s para confirmar exclusão`
+                    : 'Confirmar exclusão definitiva'
+                }
+                variant="outline"
+                loading={isDeleting}
+                disabled={deleteCountdown > 0 || isDeleting}
+                onPress={() => void handleConfirmDeleteAccount()}
+              />
+            </View>
+          </ScrollView>
+        </KeyboardAvoidingView>
       </Modal>
     </View>
   );

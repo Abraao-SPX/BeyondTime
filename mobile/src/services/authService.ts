@@ -1,7 +1,12 @@
 /**
  * BeyondTime Mobile (React Native Expo — br.com.beyondtime)
- * Cliente REST de Autenticação JWT, Cadastro, Recuperação de Senha e Perfil (RF-01, RF-02, RF-03, RF-06)
+ * Cliente REST de Autenticação JWT, Persistência Segura (SecureStore), Auto-Refresh 401,
+ * Cadastro, Recuperação de Senha, Biometria e Perfil (RF-01, RF-02, RF-03, RF-06, RF-11, RF-14)
  */
+
+import * as SecureStore from 'expo-secure-store';
+import { Platform } from 'react-native';
+import { API_BASE_URL } from '../config/env';
 
 export interface SocialLoginRequest {
   idToken: string;
@@ -26,6 +31,7 @@ export interface AuthSession {
   email: string;
   role: string;
   authProvider?: AuthProviderType;
+  hasPassword?: boolean;
 }
 
 export interface ServerProfile {
@@ -76,9 +82,93 @@ interface ProblemDetailPayload {
   errors?: Record<string, string>;
 }
 
-const API_BASE_URL = (
-  process.env.EXPO_PUBLIC_API_BASE_URL || 'http://localhost:8080'
-).replace(/\/$/, '');
+const AUTH_SESSION_STORAGE_KEY = 'beyondtime_auth_session_v1';
+
+const NON_REFRESHABLE_401_CODES = new Set([
+  'INVALID_PASSWORD_FOR_DELETION',
+  'INVALID_CURRENT_PASSWORD',
+]);
+
+export type SessionRefreshedCallback = (session: AuthSession) => void;
+
+let globalSessionRefreshedListener: SessionRefreshedCallback | null = null;
+let inFlightRefreshPromise: Promise<AuthSession | null> | null = null;
+
+export function setOnSessionRefreshed(listener: SessionRefreshedCallback | null): void {
+  globalSessionRefreshedListener = listener;
+}
+
+export async function saveStoredAuthSession(session: AuthSession): Promise<void> {
+  try {
+    const serialized = JSON.stringify(session);
+    if (Platform.OS === 'web') {
+      if (typeof window !== 'undefined' && window.sessionStorage) {
+        window.sessionStorage.setItem(AUTH_SESSION_STORAGE_KEY, serialized);
+      }
+      return;
+    }
+    await SecureStore.setItemAsync(AUTH_SESSION_STORAGE_KEY, serialized);
+  } catch {
+    // Fallback seguro: falha no armazenamento seguro não deve derrubar o app
+  }
+}
+
+export async function loadStoredAuthSession(): Promise<AuthSession | null> {
+  try {
+    let raw: string | null = null;
+    if (Platform.OS === 'web') {
+      if (typeof window !== 'undefined' && window.sessionStorage) {
+        raw = window.sessionStorage.getItem(AUTH_SESSION_STORAGE_KEY);
+      }
+    } else {
+      raw = await SecureStore.getItemAsync(AUTH_SESSION_STORAGE_KEY);
+    }
+
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<AuthSession>;
+    if (
+      !parsed ||
+      typeof parsed.accessToken !== 'string' ||
+      !parsed.accessToken.trim() ||
+      typeof parsed.refreshToken !== 'string' ||
+      !parsed.refreshToken.trim() ||
+      typeof parsed.userId !== 'string' ||
+      !parsed.userId.trim() ||
+      typeof parsed.email !== 'string'
+    ) {
+      return null;
+    }
+
+    return {
+      accessToken: parsed.accessToken,
+      refreshToken: parsed.refreshToken,
+      tokenType: typeof parsed.tokenType === 'string' ? parsed.tokenType : 'Bearer',
+      expiresInSeconds:
+        typeof parsed.expiresInSeconds === 'number' ? parsed.expiresInSeconds : 900,
+      userId: parsed.userId,
+      email: parsed.email,
+      role: typeof parsed.role === 'string' ? parsed.role : 'USER',
+      authProvider: parsed.authProvider,
+      hasPassword: typeof parsed.hasPassword === 'boolean' ? parsed.hasPassword : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function clearStoredAuthSession(): Promise<void> {
+  try {
+    if (Platform.OS === 'web') {
+      if (typeof window !== 'undefined' && window.sessionStorage) {
+        window.sessionStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
+      }
+      return;
+    }
+    await SecureStore.deleteItemAsync(AUTH_SESSION_STORAGE_KEY);
+  } catch {
+    // Ignora falha ao limpar armazenamento seguro
+  }
+}
 
 async function parseError(response: Response): Promise<ApiError> {
   try {
@@ -138,6 +228,100 @@ async function requestJson<T>(
   return (await response.json()) as T;
 }
 
+export async function refreshSession(
+  refreshToken: string,
+  previousSession?: Partial<AuthSession>
+): Promise<AuthSession> {
+  const refreshed = await requestJson<AuthSession>('/api/v1/auth/refresh', {
+    method: 'POST',
+    body: JSON.stringify({ refreshToken: refreshToken.trim() }),
+  });
+  return {
+    ...refreshed,
+    authProvider: refreshed.authProvider ?? previousSession?.authProvider,
+    hasPassword:
+      typeof refreshed.hasPassword === 'boolean'
+        ? refreshed.hasPassword
+        : previousSession?.hasPassword,
+  };
+}
+
+/**
+ * Executa refresh de sessão com lock single-flight compartilhado entre todos os clientes REST
+ * (authService, wave2ApiService e avatarService), evitando corrida de rotação de refresh token.
+ */
+export async function refreshSessionWithLock(
+  session: AuthSession,
+  onSessionRefreshed?: SessionRefreshedCallback
+): Promise<AuthSession | null> {
+  if (!session.refreshToken) return null;
+
+  if (!inFlightRefreshPromise) {
+    const previousSnapshot: Partial<AuthSession> = {
+      authProvider: session.authProvider,
+      hasPassword: session.hasPassword,
+    };
+
+    inFlightRefreshPromise = refreshSession(session.refreshToken, previousSnapshot)
+      .then(async (refreshed) => {
+        session.accessToken = refreshed.accessToken;
+        session.refreshToken = refreshed.refreshToken;
+        session.expiresInSeconds = refreshed.expiresInSeconds;
+        session.tokenType = refreshed.tokenType || session.tokenType;
+        if (refreshed.authProvider !== undefined) {
+          session.authProvider = refreshed.authProvider;
+        }
+        if (typeof refreshed.hasPassword === 'boolean') {
+          session.hasPassword = refreshed.hasPassword;
+        }
+
+        const syncedSession: AuthSession = { ...session };
+        await saveStoredAuthSession(syncedSession);
+        try {
+          onSessionRefreshed?.(syncedSession);
+        } catch {
+          // Callback externo não deve interromper o retry
+        }
+        try {
+          globalSessionRefreshedListener?.(syncedSession);
+        } catch {
+          // Listener global não deve interromper o retry
+        }
+        return syncedSession;
+      })
+      .catch(() => null)
+      .finally(() => {
+        inFlightRefreshPromise = null;
+      });
+  }
+
+  return inFlightRefreshPromise;
+}
+
+export async function requestAuthedJson<T>(
+  session: AuthSession,
+  path: string,
+  options: RequestInit = {},
+  onSessionRefreshed?: SessionRefreshedCallback
+): Promise<T> {
+  try {
+    return await requestJson<T>(path, options, session.accessToken);
+  } catch (err: unknown) {
+    if (
+      err instanceof ApiError &&
+      err.status === 401 &&
+      (!err.code || !NON_REFRESHABLE_401_CODES.has(err.code)) &&
+      session.refreshToken
+    ) {
+      const refreshed = await refreshSessionWithLock(session, onSessionRefreshed);
+      if (refreshed?.accessToken) {
+        return requestJson<T>(path, options, refreshed.accessToken);
+      }
+    }
+    throw err;
+  }
+}
+
 export function convertBrDateToIso(brDate: string): string {
   const match = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(brDate.trim());
   if (!match) return brDate.trim();
@@ -155,7 +339,11 @@ export async function loginWithEmail(
       password,
     }),
   });
-  return { ...session, authProvider: session.authProvider ?? 'email' };
+  return {
+    ...session,
+    authProvider: session.authProvider ?? 'email',
+    hasPassword: typeof session.hasPassword === 'boolean' ? session.hasPassword : true,
+  };
 }
 
 export async function registerAccount(
@@ -170,12 +358,17 @@ export async function registerAccount(
       birthDate: payload.birthDate,
     }),
   });
-  return { ...session, authProvider: session.authProvider ?? 'email' };
+  return {
+    ...session,
+    authProvider: session.authProvider ?? 'email',
+    hasPassword: typeof session.hasPassword === 'boolean' ? session.hasPassword : true,
+  };
 }
 
 export async function loginWithSocial(
   idToken: string,
-  birthDate?: string
+  birthDate?: string,
+  provider?: 'Google' | 'Facebook'
 ): Promise<AuthSession> {
   const session = await requestJson<AuthSession>('/api/v1/auth/social', {
     method: 'POST',
@@ -184,7 +377,17 @@ export async function loginWithSocial(
       birthDate: birthDate || null,
     }),
   });
-  return { ...session, authProvider: session.authProvider ?? 'social' };
+  const normalizedProvider: AuthProviderType =
+    provider === 'Google'
+      ? 'google'
+      : provider === 'Facebook'
+        ? 'facebook'
+        : session.authProvider ?? 'social';
+  return {
+    ...session,
+    authProvider: normalizedProvider,
+    hasPassword: typeof session.hasPassword === 'boolean' ? session.hasPassword : undefined,
+  };
 }
 
 export async function requestPasswordReset(
@@ -213,23 +416,20 @@ export async function confirmPasswordReset(
   });
 }
 
-export async function refreshSession(refreshToken: string): Promise<AuthSession> {
-  return requestJson<AuthSession>('/api/v1/auth/refresh', {
-    method: 'POST',
-    body: JSON.stringify({ refreshToken: refreshToken.trim() }),
-  });
-}
-
-export async function logoutAccount(session: AuthSession | null): Promise<void> {
+export async function logoutAccount(
+  session: AuthSession | null,
+  onSessionRefreshed?: SessionRefreshedCallback
+): Promise<void> {
   if (!session?.accessToken) return;
   try {
-    await requestJson<void>(
+    await requestAuthedJson<void>(
+      session,
       '/api/v1/auth/logout',
       {
         method: 'POST',
         body: JSON.stringify({ refreshToken: session.refreshToken }),
       },
-      session.accessToken
+      onSessionRefreshed
     );
   } catch {
     // Mesmo em caso de falha de rede, o logout local limpa a sessão com segurança
@@ -238,9 +438,11 @@ export async function logoutAccount(session: AuthSession | null): Promise<void> 
 
 export async function deleteAccountDefinitively(
   session: AuthSession,
-  password?: string
+  password?: string,
+  onSessionRefreshed?: SessionRefreshedCallback
 ): Promise<void> {
-  await requestJson<void>(
+  await requestAuthedJson<void>(
+    session,
     '/api/v1/auth/account',
     {
       method: 'DELETE',
@@ -249,12 +451,20 @@ export async function deleteAccountDefinitively(
         confirmedViaDefensiveModal: true,
       }),
     },
-    session.accessToken
+    onSessionRefreshed
   );
 }
 
-export async function fetchMyProfile(session: AuthSession): Promise<ServerProfile> {
-  return requestJson<ServerProfile>('/api/v1/profiles/me', {}, session.accessToken);
+export async function fetchMyProfile(
+  session: AuthSession,
+  onSessionRefreshed?: SessionRefreshedCallback
+): Promise<ServerProfile> {
+  return requestAuthedJson<ServerProfile>(
+    session,
+    '/api/v1/profiles/me',
+    {},
+    onSessionRefreshed
+  );
 }
 
 export interface VerifyBiometricsResponse {
@@ -271,29 +481,124 @@ export interface VerifyBiometricsResponse {
 
 export async function verifyMyBiometrics(
   session: AuthSession,
-  biometricToken: string
+  biometricToken: string,
+  onSessionRefreshed?: SessionRefreshedCallback
 ): Promise<VerifyBiometricsResponse> {
-  return requestJson<VerifyBiometricsResponse>(
+  return requestAuthedJson<VerifyBiometricsResponse>(
+    session,
     '/api/v1/profiles/me/verify-biometrics',
     {
       method: 'POST',
       body: JSON.stringify({ biometricToken }),
     },
-    session.accessToken
+    onSessionRefreshed
   );
+}
+
+/**
+ * SEC-CRIT-01 — Consulta via backend Java se o usuário autenticado já possui biometria cadastrada.
+ */
+export async function fetchMyBiometricEnrollmentStatus(
+  session: AuthSession,
+  onSessionRefreshed?: SessionRefreshedCallback
+): Promise<boolean> {
+  const data = await requestAuthedJson<{ enrolled?: boolean }>(
+    session,
+    '/api/v1/profiles/me/biometrics/enrollment-status',
+    { method: 'GET' },
+    onSessionRefreshed
+  );
+  return Boolean(data?.enrolled);
+}
+
+/**
+ * SEC-CRIT-01 — Submete o vídeo de prova de vida ao backend Java autenticado via Bearer JWT.
+ * O backend intermedia com o microsserviço Python usando X-Internal-Api-Key e já concede o Selo 50+.
+ */
+export async function submitMyBiometricVideo(
+  session: AuthSession,
+  payload: {
+    videoUri: string;
+    expectedColors: string;
+    sessionToken: string;
+  },
+  onSessionRefreshed?: SessionRefreshedCallback
+): Promise<VerifyBiometricsResponse> {
+  const normalizedUri = payload.videoUri.startsWith('file://')
+    ? payload.videoUri
+    : `file://${payload.videoUri}`;
+
+  const executeUpload = async (token: string): Promise<Response> => {
+    const form = new FormData();
+    form.append('expected_colors', payload.expectedColors);
+    form.append('session_token', payload.sessionToken);
+    form.append('video', {
+      uri: normalizedUri,
+      name: 'liveness.mp4',
+      type: 'video/mp4',
+    } as unknown as Blob);
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 60000);
+
+    try {
+      return await fetch(`${API_BASE_URL}/api/v1/profiles/me/biometrics/submit-video`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/json',
+        },
+        body: form,
+        signal: controller.signal,
+      });
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        throw new ApiError(
+          'O servidor demorou para responder na validação facial. Tente novamente.',
+          0
+        );
+      }
+      throw new ApiError(
+        'Não foi possível conectar ao servidor do BeyondTime para validar sua biometria.',
+        0
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  let response = await executeUpload(session.accessToken);
+  if (response.status === 401 && session.refreshToken) {
+    const refreshed = await refreshSessionWithLock(session, onSessionRefreshed);
+    if (refreshed?.accessToken) {
+      response = await executeUpload(refreshed.accessToken);
+    }
+  }
+
+  if (response.status === 429) {
+    throw new ApiError('Muitas tentativas seguidas. Aguarde 1 minuto e tente novamente.', 429);
+  }
+
+  if (!response.ok) {
+    throw await parseError(response);
+  }
+
+  return (await response.json()) as VerifyBiometricsResponse;
 }
 
 export async function upsertMyProfile(
   session: AuthSession,
-  payload: UpsertProfilePayload
+  payload: UpsertProfilePayload,
+  onSessionRefreshed?: SessionRefreshedCallback
 ): Promise<ServerProfile> {
-  return requestJson<ServerProfile>(
+  return requestAuthedJson<ServerProfile>(
+    session,
     '/api/v1/profiles/me',
     {
       method: 'PUT',
       body: JSON.stringify(payload),
     },
-    session.accessToken
+    onSessionRefreshed
   );
 }
 

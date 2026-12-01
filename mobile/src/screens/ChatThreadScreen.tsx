@@ -24,6 +24,7 @@ import {
   MicIcon,
   PlayIcon,
   SendIcon,
+  ShieldAlertIcon,
 } from '../components/Icons';
 import { TOUCH_TARGET_MIN } from '../theme/theme';
 import { useTheme } from '../theme/ThemeContext';
@@ -38,6 +39,8 @@ interface ChatThreadScreenProps {
     options?: SendMessageOptions
   ) => Promise<boolean> | boolean | void;
   onBlockContact?: (profileId: string, fullName: string) => void;
+  onReportContact?: (conversation: ChatConversation, suggestedRiskLabel?: string) => void;
+  onRequestIcebreakers?: (conversation: ChatConversation) => Promise<string[]>;
 }
 
 interface PendingPhotoSelection {
@@ -48,6 +51,7 @@ interface PendingPhotoSelection {
 
 const WAVEFORM_BARS = [10, 18, 13, 24, 16, 28, 14, 22, 18, 26, 15, 20, 12];
 const MAX_AUDIO_DURATION_SECONDS = 600;
+const BLOCK_CONFIRM_DELAY_SECONDS = 3;
 
 function clampAudioDuration(seconds: number): number {
   if (!Number.isFinite(seconds) || seconds < 1) return 1;
@@ -85,12 +89,18 @@ export function ChatThreadScreen({
   onBackToList,
   onSendMessage,
   onBlockContact,
+  onReportContact,
+  onRequestIcebreakers,
 }: ChatThreadScreenProps) {
   const { palette, isDark, fs } = useTheme();
   const [draft, setDraft] = useState('');
   const [isSending, setIsSending] = useState(false);
   const [imgError, setImgError] = useState(false);
   const [showBlockModal, setShowBlockModal] = useState(false);
+  const [blockSecondsLeft, setBlockSecondsLeft] = useState(BLOCK_CONFIRM_DELAY_SECONDS);
+  const [dismissedAlertIds, setDismissedAlertIds] = useState<Record<string, boolean>>({});
+  const [icebreakers, setIcebreakers] = useState<string[]>([]);
+  const [isLoadingIcebreakers, setIsLoadingIcebreakers] = useState(false);
 
   // Gravação e reprodução real de voz (expo-av, toque único sem precisar segurar)
   const [isRecording, setIsRecording] = useState(false);
@@ -108,6 +118,31 @@ export function ChatThreadScreen({
   const handleSendAudioRef = useRef<() => Promise<void>>(async () => undefined);
 
   const firstName = conversation.fullName.split(' ')[0] || conversation.fullName;
+
+  async function handleRequestBeyondAssistant() {
+    if (isLoadingIcebreakers || !onRequestIcebreakers) return;
+    setIsLoadingIcebreakers(true);
+    try {
+      const suggestions = await onRequestIcebreakers(conversation);
+      if (suggestions.length > 0) {
+        setIcebreakers(suggestions.slice(0, 3));
+      } else {
+        setIcebreakers([
+          `Olá ${firstName}! Que alegria nos conectarmos por aqui em Sergipe!`,
+          `Oi ${firstName}! Você gosta de passear pela Orla de Atalaia?`,
+          `Olá ${firstName}! O que você mais gosta de fazer aos fins de semana?`,
+        ]);
+      }
+    } catch {
+      setIcebreakers([
+        `Olá ${firstName}! Que alegria nos conectarmos por aqui em Sergipe!`,
+        `Oi ${firstName}! Você gosta de passear pela Orla de Atalaia?`,
+        `Olá ${firstName}! O que você mais gosta de fazer aos fins de semana?`,
+      ]);
+    } finally {
+      setIsLoadingIcebreakers(false);
+    }
+  }
 
   useEffect(() => {
     return () => {
@@ -135,6 +170,18 @@ export function ChatThreadScreen({
   useEffect(() => {
     setImgError(false);
   }, [conversation.id, conversation.photoUrl]);
+
+  useEffect(() => {
+    if (!showBlockModal) {
+      setBlockSecondsLeft(BLOCK_CONFIRM_DELAY_SECONDS);
+      return;
+    }
+    if (blockSecondsLeft <= 0) return;
+    const timer = setTimeout(() => {
+      setBlockSecondsLeft((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [showBlockModal, blockSecondsLeft]);
 
   useEffect(() => {
     scrollRef.current?.scrollToEnd({ animated: true });
@@ -493,7 +540,7 @@ export function ChatThreadScreen({
         )}
       </View>
 
-      {/* Faixa suave e discreta contra pedidos financeiros */}
+      {/* Faixa suave e discreta contra pedidos financeiros + atalho Denúncia Rápida RF-12 */}
       <View
         style={[
           styles.safetyBanner,
@@ -508,6 +555,27 @@ export function ChatThreadScreen({
         >
           Nunca envie dinheiro, códigos ou dados do banco.
         </Text>
+        {onReportContact ? (
+          <TouchableOpacity
+            onPress={() => onReportContact(conversation)}
+            activeOpacity={0.78}
+            accessibilityRole="button"
+            accessibilityLabel={`Denunciar ${conversation.fullName}`}
+            accessibilityHint="Abre a denúncia rápida com congelamento cautelar e bloqueio"
+            style={[
+              styles.reportSafetyBtn,
+              {
+                backgroundColor: palette.errorBg,
+                borderColor: palette.errorText,
+              },
+            ]}
+          >
+            <ShieldAlertIcon size={16} color={palette.errorText} />
+            <Text style={[styles.reportSafetyBtnText, { color: palette.errorText, fontSize: fs(13) }]}>
+              Denunciar
+            </Text>
+          </TouchableOpacity>
+        ) : null}
       </View>
 
       {/* Corpo das mensagens */}
@@ -662,6 +730,121 @@ export function ChatThreadScreen({
                         : `${msg.timestamp} • Enviada`
                       : msg.timestamp}
                 </Text>
+
+                {!isMe && msg.antifraudAlert && !dismissedAlertIds[msg.id] ? (
+                  <View
+                    accessibilityRole="alert"
+                    style={[
+                      styles.antifraudCard,
+                      {
+                        backgroundColor:
+                          msg.antifraudAlert.escalatedWarning ||
+                          msg.antifraudAlert.senderPreventivelySuspended
+                            ? palette.errorBg
+                            : safetyBannerBg,
+                        borderColor:
+                          msg.antifraudAlert.escalatedWarning ||
+                          msg.antifraudAlert.senderPreventivelySuspended
+                            ? palette.errorText
+                            : isDark
+                              ? '#8A6B2F'
+                              : '#D6A441',
+                      },
+                    ]}
+                  >
+                    <View style={styles.antifraudHeader}>
+                      <ShieldAlertIcon
+                        size={18}
+                        color={
+                          msg.antifraudAlert.escalatedWarning ||
+                          msg.antifraudAlert.senderPreventivelySuspended
+                            ? palette.errorText
+                            : safetyBannerText
+                        }
+                      />
+                      <Text
+                        style={[
+                          styles.antifraudTitle,
+                          {
+                            color:
+                              msg.antifraudAlert.escalatedWarning ||
+                              msg.antifraudAlert.senderPreventivelySuspended
+                                ? palette.errorText
+                                : safetyBannerText,
+                            fontSize: fs(15),
+                          },
+                        ]}
+                      >
+                        {msg.antifraudAlert.educationalTitle}
+                      </Text>
+                    </View>
+
+                    <Text
+                      style={[
+                        styles.antifraudBody,
+                        { color: palette.textPrimary, fontSize: fs(14) },
+                      ]}
+                    >
+                      {msg.antifraudAlert.educationalMessage}
+                    </Text>
+
+                    {msg.antifraudAlert.auditTicketCode ? (
+                      <Text
+                        style={[
+                          styles.antifraudMeta,
+                          { color: palette.textSecondary, fontSize: fs(13) },
+                        ]}
+                      >
+                        Protocolo de auditoria: {msg.antifraudAlert.auditTicketCode}
+                      </Text>
+                    ) : null}
+
+                    <View style={styles.antifraudActions}>
+                      <TouchableOpacity
+                        onPress={() =>
+                          setDismissedAlertIds((prev) => ({ ...prev, [msg.id]: true }))
+                        }
+                        activeOpacity={0.78}
+                        accessibilityRole="button"
+                        accessibilityLabel="Entendi o aviso de segurança"
+                        style={[
+                          styles.antifraudBtnOutline,
+                          {
+                            backgroundColor: palette.surface,
+                            borderColor: palette.borderStrong,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.antifraudBtnOutlineText,
+                            { color: palette.textPrimary, fontSize: fs(14) },
+                          ]}
+                        >
+                          Entendi
+                        </Text>
+                      </TouchableOpacity>
+
+                      {onReportContact ? (
+                        <TouchableOpacity
+                          onPress={() =>
+                            onReportContact(conversation, msg.antifraudAlert?.riskLabel)
+                          }
+                          activeOpacity={0.82}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Denunciar ${conversation.fullName} agora`}
+                          style={[styles.antifraudBtnDanger, { backgroundColor: '#8B1E28' }]}
+                        >
+                          <Text
+                            style={[styles.antifraudBtnDangerText, { fontSize: fs(14) }]}
+                          >
+                            Denunciar
+                          </Text>
+                        </TouchableOpacity>
+                      ) : null}
+                    </View>
+                  </View>
+                ) : null}
               </View>
             );
           })
@@ -814,6 +997,81 @@ export function ChatThreadScreen({
               </Text>
             </TouchableOpacity>
           </View>
+        </View>
+      ) : null}
+
+      {/* RF-10: Assistente Quebra-Gelo BeyondAssistant (preenche o campo com 1 toque sem auto-enviar) */}
+      {!isRecording && onRequestIcebreakers ? (
+        <View
+          style={[
+            styles.icebreakerBar,
+            { backgroundColor: palette.surface, borderTopColor: palette.border },
+          ]}
+        >
+          <View style={styles.icebreakerTopRow}>
+            <TouchableOpacity
+              onPress={() => void handleRequestBeyondAssistant()}
+              disabled={isLoadingIcebreakers}
+              activeOpacity={0.82}
+              accessibilityRole="button"
+              accessibilityLabel="Sugira uma mensagem quebra-gelo"
+              style={[
+                styles.icebreakerTriggerBtn,
+                { backgroundColor: palette.primarySoft, borderColor: palette.primary },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.icebreakerTriggerText,
+                  { color: palette.primaryText, fontSize: fs(14) },
+                ]}
+              >
+                {isLoadingIcebreakers
+                  ? 'Gerando sugestões...'
+                  : 'Sugira uma mensagem quebra-gelo'}
+              </Text>
+            </TouchableOpacity>
+            {icebreakers.length > 0 ? (
+              <TouchableOpacity
+                onPress={() => setIcebreakers([])}
+                accessibilityRole="button"
+                accessibilityLabel="Ocultar sugestões quebra-gelo"
+                style={styles.icebreakerCloseBtn}
+              >
+                <Text style={{ color: palette.textSecondary, fontWeight: '600', fontSize: fs(13) }}>
+                  Fechar
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+
+          {icebreakers.length > 0 ? (
+            <View style={styles.icebreakerList}>
+              <Text style={{ color: palette.textSecondary, fontSize: fs(12) }}>
+                Toque para preencher abaixo (você revisa antes de enviar):
+              </Text>
+              {icebreakers.map((suggestion) => (
+                <TouchableOpacity
+                  key={suggestion}
+                  onPress={() => {
+                    setDraft(suggestion);
+                    setIcebreakers([]);
+                  }}
+                  activeOpacity={0.82}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Usar sugestão: ${suggestion}`}
+                  style={[
+                    styles.icebreakerChip,
+                    { backgroundColor: palette.background, borderColor: palette.borderStrong },
+                  ]}
+                >
+                  <Text style={{ color: palette.textPrimary, fontSize: fs(14), lineHeight: fs(20) }}>
+                    “{suggestion}”
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          ) : null}
         </View>
       ) : null}
 
@@ -994,15 +1252,34 @@ export function ChatThreadScreen({
 
                 <TouchableOpacity
                   onPress={() => {
+                    if (blockSecondsLeft > 0) return;
                     setShowBlockModal(false);
                     onBlockContact?.(conversation.profileId, conversation.fullName);
                   }}
-                  style={[styles.modalConfirmBlockBtn, { backgroundColor: '#8B1E28' }]}
+                  disabled={blockSecondsLeft > 0}
+                  style={[
+                    styles.modalConfirmBlockBtn,
+                    {
+                      backgroundColor:
+                        blockSecondsLeft > 0
+                          ? isDark
+                            ? '#563940'
+                            : '#C7A9B0'
+                          : '#8B1E28',
+                    },
+                  ]}
                   accessibilityRole="button"
-                  accessibilityLabel="Confirmar bloqueio"
+                  accessibilityState={{ disabled: blockSecondsLeft > 0 }}
+                  accessibilityLabel={
+                    blockSecondsLeft > 0
+                      ? `Aguarde ${blockSecondsLeft} segundos para confirmar bloqueio`
+                      : 'Confirmar bloqueio'
+                  }
                 >
                   <Text style={[styles.modalConfirmBlockBtnText, { fontSize: fs(15) }]}>
-                    Confirmar bloqueio
+                    {blockSecondsLeft > 0
+                      ? `Aguarde ${blockSecondsLeft}s...`
+                      : 'Confirmar bloqueio'}
                   </Text>
                 </TouchableOpacity>
               </View>
@@ -1067,13 +1344,87 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   safetyBanner: {
-    paddingHorizontal: 16,
-    paddingVertical: 10,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
     borderBottomWidth: 1,
   },
   safetyText: {
+    flex: 1,
+    minWidth: 180,
     fontWeight: '600',
     lineHeight: 20,
+  },
+  reportSafetyBtn: {
+    minHeight: TOUCH_TARGET_MIN,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 12,
+    borderWidth: 1.2,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  reportSafetyBtnText: {
+    fontWeight: '800',
+  },
+  antifraudCard: {
+    width: '92%',
+    borderRadius: 16,
+    borderWidth: 1.5,
+    padding: 14,
+    gap: 10,
+    marginTop: 4,
+  },
+  antifraudHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  antifraudTitle: {
+    flex: 1,
+    fontWeight: '800',
+    lineHeight: 21,
+  },
+  antifraudBody: {
+    lineHeight: 21,
+  },
+  antifraudMeta: {
+    fontWeight: '700',
+  },
+  antifraudActions: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 2,
+  },
+  antifraudBtnOutline: {
+    flex: 1,
+    minHeight: TOUCH_TARGET_MIN,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+  },
+  antifraudBtnOutlineText: {
+    fontWeight: '700',
+  },
+  antifraudBtnDanger: {
+    flex: 1,
+    minHeight: TOUCH_TARGET_MIN,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+  },
+  antifraudBtnDangerText: {
+    color: '#FFFFFF',
+    fontWeight: '800',
   },
   messagesContainer: {
     flexGrow: 1,
@@ -1339,5 +1690,46 @@ const styles = StyleSheet.create({
   modalConfirmBlockBtnText: {
     color: '#FFFFFF',
     fontWeight: '700',
+  },
+  icebreakerBar: {
+    borderTopWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    gap: 8,
+  },
+  icebreakerTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  icebreakerTriggerBtn: {
+    minHeight: TOUCH_TARGET_MIN,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    paddingHorizontal: 14,
+    justifyContent: 'center',
+    flex: 1,
+  },
+  icebreakerTriggerText: {
+    fontWeight: '700',
+  },
+  icebreakerCloseBtn: {
+    minHeight: TOUCH_TARGET_MIN,
+    minWidth: TOUCH_TARGET_MIN,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 8,
+  },
+  icebreakerList: {
+    gap: 6,
+  },
+  icebreakerChip: {
+    minHeight: TOUCH_TARGET_MIN,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    justifyContent: 'center',
   },
 });

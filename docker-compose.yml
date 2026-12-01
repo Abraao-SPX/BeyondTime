@@ -30,17 +30,24 @@ services:
       dockerfile: Dockerfile
     container_name: beyondtime-reconhecimento-facial
     ports:
-      - "${BIOMETRIA_PORT:-8000}:8000"
+      - "127.0.0.1:${BIOMETRIA_PORT:-8000}:8000"
     restart: unless-stopped
     environment:
       # Chave HS256 do token biométrico (validado pelo backend Java para o Selo 50+).
       # Se vazia, o serviço gera uma chave efêmera (só serve para testes locais).
       JWT_SECRET_KEY: ${BIOMETRIA_JWT_SECRET_KEY:-}
       INTERNAL_API_KEY: ${BIOMETRIA_INTERNAL_API_KEY:-}
-      CORS_ALLOWED_ORIGINS: ${BIOMETRIA_CORS_ALLOWED_ORIGINS:-*}
+      CORS_ALLOWED_ORIGINS: ${BIOMETRIA_CORS_ALLOWED_ORIGINS:-https://bytime.me,https://www.bytime.me,http://localhost:8085,http://localhost:5173}
+      ENABLE_API_DOCS: ${ENABLE_API_DOCS:-false}
     volumes:
       # Embeddings (SQLite) e recortes faciais persistidos fora do container
       - biometria_data:/app/storage
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 40s
 
   # ==========================================
   # 2. Inteligência Artificial Anti-Fraude (NLP)
@@ -53,8 +60,15 @@ services:
     ports:
       - "127.0.0.1:8001:8000"
     environment:
+      ENABLE_API_DOCS: ${ENABLE_API_DOCS:-false}
       ANTIFRAUD_INTERNAL_TOKEN: ${ANTIFRAUD_INTERNAL_TOKEN:-}
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 15s
 
   # ==========================================
   # 3. Backend Principal (Java Spring Boot)
@@ -65,7 +79,7 @@ services:
       dockerfile: Dockerfile
     container_name: beyondtime-backend
     ports:
-      - "8080:8080"
+      - "127.0.0.1:${BACKEND_PORT:-8080}:8080"
     restart: unless-stopped
     environment:
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-beyondtime_db}
@@ -74,7 +88,8 @@ services:
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Defina JWT_SECRET_KEY no arquivo .env}
       BIOMETRIA_JWT_SECRET_KEY: ${BIOMETRIA_JWT_SECRET_KEY:-}
       LOGIN_TRUST_FORWARDED_HEADERS: "${LOGIN_TRUST_FORWARDED_HEADERS:-true}"
-      FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-}
+      LOGIN_TRUSTED_PROXIES: "${LOGIN_TRUSTED_PROXIES:-127.0.0.1,::1,172.16.0.0/12,10.0.0.0/8,192.168.0.0/16}"
+      FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-${VITE_FIREBASE_PROJECT_ID:-}}
       SPRING_MAIL_HOST: ${SPRING_MAIL_HOST:-smtp.gmail.com}
       SPRING_MAIL_PORT: ${SPRING_MAIL_PORT:-587}
       SPRING_MAIL_USERNAME: ${SPRING_MAIL_USERNAME:-}
@@ -90,13 +105,19 @@ services:
       BIOMETRIA_INTERNAL_API_KEY: ${BIOMETRIA_INTERNAL_API_KEY:-}
     volumes:
       - avatars_data:/app/uploads
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/api/v1/hobbies > /dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
     depends_on:
       postgres:
         condition: service_healthy
       anjo-da-guarda:
-        condition: service_started
+        condition: service_healthy
       reconhecimento-facial:
-        condition: service_started
+        condition: service_healthy
 
   # ==========================================
   # 4. Site Web & Aplicação React 18 (Nginx)
@@ -113,7 +134,10 @@ services:
         VITE_FIREBASE_STORAGE_BUCKET: ${VITE_FIREBASE_STORAGE_BUCKET:-}
         VITE_FIREBASE_MESSAGING_SENDER_ID: ${VITE_FIREBASE_MESSAGING_SENDER_ID:-}
         VITE_FIREBASE_APP_ID: ${VITE_FIREBASE_APP_ID:-}
+        FIREBASE_AUTH_DOMAIN: ${FIREBASE_AUTH_DOMAIN:-${VITE_FIREBASE_AUTH_DOMAIN:-beyondtime.firebaseapp.com}}
     container_name: beyondtime-site
+    environment:
+      FIREBASE_AUTH_DOMAIN: ${FIREBASE_AUTH_DOMAIN:-${VITE_FIREBASE_AUTH_DOMAIN:-beyondtime.firebaseapp.com}}
     ports:
       - "${SITE_PORT:-8085}:80"
     extra_hosts:

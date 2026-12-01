@@ -73,6 +73,33 @@ export const DARK_PALETTE: BeyondTimePalette = {
   isDark: true,
 };
 
+/**
+ * Paleta de Alto Contraste (WCAG 2.1 AAA >= 7:1 / 21:1) — RF09
+ * Projetada para catarata, baixa visão e vista cansada no público 50+.
+ */
+export const HIGH_CONTRAST_PALETTE: BeyondTimePalette = {
+  background: '#000000',
+  surface: '#0A0A0A',
+  surfaceSoft: '#161616',
+  border: '#FFFFFF',
+  borderStrong: '#FFD400',
+  primary: '#FFD400',      // Amarelo alto contraste sobre preto (14.4:1 — AAA)
+  primaryHover: '#FFEA66',
+  primaryText: '#FFD400',
+  primarySoft: '#1F1B00',
+  textPrimary: '#FFFFFF',  // Contraste máximo 21:1 sobre preto
+  textSecondary: '#F2F2F2',
+  textMuted: '#E0E0E0',
+  textOnPrimary: '#000000', // Preto sobre amarelo (14.4:1 — AAA)
+  verifiedText: '#00FF88',
+  verifiedBg: '#002614',
+  errorText: '#FF7A7A',
+  errorBg: '#2B0000',
+  cameraPreviewBg: '#000000',
+  overlay: 'rgba(0, 0, 0, 0.92)',
+  isDark: true,
+};
+
 export const SPACING = {
   xs: 4,
   sm: 8,
