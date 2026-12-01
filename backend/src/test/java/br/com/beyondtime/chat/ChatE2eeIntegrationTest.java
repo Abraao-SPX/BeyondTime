@@ -1,8 +1,19 @@
 package br.com.beyondtime.chat;
 
+import br.com.beyondtime.auth.domain.AuthSession;
 import br.com.beyondtime.auth.domain.User;
 import br.com.beyondtime.auth.domain.UserStatus;
+import br.com.beyondtime.auth.repository.AuthSessionRepository;
 import br.com.beyondtime.auth.repository.UserRepository;
+import br.com.beyondtime.profile.domain.Hobby;
+import br.com.beyondtime.profile.domain.Profile;
+import br.com.beyondtime.profile.domain.ProfileHobby;
+import br.com.beyondtime.profile.domain.ProfileIntent;
+import br.com.beyondtime.profile.repository.ConnectionIntentRepository;
+import br.com.beyondtime.profile.repository.HobbyRepository;
+import br.com.beyondtime.profile.repository.ProfileHobbyRepository;
+import br.com.beyondtime.profile.repository.ProfileIntentRepository;
+import br.com.beyondtime.profile.repository.ProfileRepository;
 import br.com.beyondtime.chat.domain.ChatMatch;
 import br.com.beyondtime.chat.domain.ChatMessageType;
 import br.com.beyondtime.chat.domain.ChatUserBlock;
@@ -70,6 +81,24 @@ class ChatE2eeIntegrationTest {
     private UserRepository userRepository;
 
     @Autowired
+    private AuthSessionRepository authSessionRepository;
+
+    @Autowired
+    private ProfileRepository profileRepository;
+
+    @Autowired
+    private HobbyRepository hobbyRepository;
+
+    @Autowired
+    private ProfileHobbyRepository profileHobbyRepository;
+
+    @Autowired
+    private ConnectionIntentRepository connectionIntentRepository;
+
+    @Autowired
+    private ProfileIntentRepository profileIntentRepository;
+
+    @Autowired
     private UserChatKeyRepository userChatKeyRepository;
 
     @Autowired
@@ -113,9 +142,29 @@ class ChatE2eeIntegrationTest {
         userB = createUser("joao-" + suffix + "@beyondtime.test", LocalDate.of(1958, 9, 20));
         userC = createUser("terceiro-" + suffix + "@beyondtime.test", LocalDate.of(1965, 3, 15));
 
-        tokenA = "Bearer " + jwtService.generateAccessToken(userA);
-        tokenB = "Bearer " + jwtService.generateAccessToken(userB);
-        tokenC = "Bearer " + jwtService.generateAccessToken(userC);
+        tokenA = createCompliantVerifiedToken(userA, "Maria Silva", "Maria");
+        tokenB = createCompliantVerifiedToken(userB, "João Santos", "João");
+        tokenC = createCompliantVerifiedToken(userC, "Terceiro Oliveira", "Terceiro");
+    }
+
+    private String createCompliantVerifiedToken(User user, String displayName, String firstName) {
+        Profile profile = new Profile(user.getId(), displayName, firstName, 1, "Bio 50+");
+        profile.grantVerifiedBadge50Plus();
+        profile = profileRepository.save(profile);
+
+        var hobbies = hobbyRepository.findAll();
+        for (int i = 0; i < Math.min(3, hobbies.size()); i++) {
+            profileHobbyRepository.save(new ProfileHobby(profile.getId(), hobbies.get(i).getId()));
+        }
+        var intents = connectionIntentRepository.findAll();
+        if (!intents.isEmpty()) {
+            profileIntentRepository.save(new ProfileIntent(profile.getId(), intents.get(0).getId()));
+        }
+
+        AuthSession session = new AuthSession(user, "email", OffsetDateTime.now().plusDays(1));
+        session.markBiometricVerified(null, OffsetDateTime.now());
+        session = authSessionRepository.save(session);
+        return "Bearer " + jwtService.generateAccessToken(user, session.getId());
     }
 
     private User createUser(String email, LocalDate birthDate) {

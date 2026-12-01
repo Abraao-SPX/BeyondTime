@@ -25,6 +25,7 @@ import {
   ApiError,
   clearStoredAuthSession,
   deleteAccountDefinitively,
+  fetchAuthMe,
   fetchMyProfile,
   loadStoredAuthSession,
   loginWithSocial,
@@ -357,9 +358,20 @@ export function AppNavigator() {
         if (cancelled || !storedSession) return;
 
         try {
-          const profile = await fetchMyProfile(storedSession);
+          const [profile, me] = await Promise.all([
+            fetchMyProfile(storedSession),
+            fetchAuthMe(storedSession).catch(() => null),
+          ]);
           if (cancelled) return;
-          const syncedSession: AuthSession = { ...storedSession };
+          // RF-11: Fonte da verdade no PostgreSQL (auth_sessions.biometric_verified_at)
+          const syncedSession: AuthSession = {
+            ...storedSession,
+            biometricSessionVerified:
+              me && typeof me.biometricSessionVerified === 'boolean'
+                ? me.biometricSessionVerified
+                : storedSession.biometricSessionVerified,
+          };
+          await saveStoredAuthSession(syncedSession);
           activeSessionRef.current = syncedSession;
           setAuthSession(syncedSession);
           setOnboardingData(buildOnboardingDataFromAuth(syncedSession.email, profile));

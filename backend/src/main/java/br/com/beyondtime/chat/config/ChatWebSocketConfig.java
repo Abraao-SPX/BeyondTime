@@ -4,8 +4,10 @@ import br.com.beyondtime.auth.domain.User;
 import br.com.beyondtime.auth.repository.UserRepository;
 import br.com.beyondtime.shared.security.AuthenticatedUser;
 import br.com.beyondtime.shared.security.JwtService;
+import br.com.beyondtime.shared.security.MandatoryAccountComplianceService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.messaging.Message;
@@ -42,18 +44,29 @@ public class ChatWebSocketConfig implements WebSocketMessageBrokerConfigurer {
 
     private final JwtService jwtService;
     private final UserRepository userRepository;
+    private final MandatoryAccountComplianceService complianceService;
     private final String[] allowedOrigins;
 
+    @Autowired
     public ChatWebSocketConfig(
             JwtService jwtService,
             UserRepository userRepository,
+            MandatoryAccountComplianceService complianceService,
             @Value("${beyondtime.security.cors.allowed-origins:http://localhost:3000,http://localhost:5173,http://localhost:8081,http://localhost:8085,http://127.0.0.1:8085,https://bytime.me,https://www.bytime.me}") String allowedOriginsCsv) {
         this.jwtService = jwtService;
         this.userRepository = userRepository;
+        this.complianceService = complianceService;
         this.allowedOrigins = Arrays.stream(allowedOriginsCsv.split(","))
                 .map(String::trim)
                 .filter(s -> !s.isEmpty())
                 .toArray(String[]::new);
+    }
+
+    public ChatWebSocketConfig(
+            JwtService jwtService,
+            UserRepository userRepository,
+            String allowedOriginsCsv) {
+        this(jwtService, userRepository, null, allowedOriginsCsv);
     }
 
     @Override
@@ -111,6 +124,10 @@ public class ChatWebSocketConfig implements WebSocketMessageBrokerConfigurer {
                     if (!active) {
                         log.warn("[BeyondTime Chat STOMP] Conexão rejeitada: usuário inativo ou excluído.");
                         throw new IllegalArgumentException("Conta inativa ou excluída não pode conectar ao chat.");
+                    }
+                    if (complianceService != null && !complianceService.isCompliant(user)) {
+                        log.warn("[BeyondTime Chat STOMP] Conexão rejeitada: requisitos obrigatórios pendentes para userId={}.", user.userId());
+                        throw new IllegalArgumentException("Conclua perfil, hobbies e reconhecimento facial obrigatório antes de conectar ao chat.");
                     }
                     accessor.setUser(new StompUserPrincipal(user.userId(), user.email()));
                     return message;

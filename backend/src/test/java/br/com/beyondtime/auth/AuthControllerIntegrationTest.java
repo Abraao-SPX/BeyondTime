@@ -141,15 +141,35 @@ class AuthControllerIntegrationTest {
                 "HelenaSergipe2026!"
         );
 
-        mockMvc.perform(post("/api/v1/auth/login")
+        MvcResult loginResult = mockMvc.perform(post("/api/v1/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(loginRequest)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.authProvider", is("email")))
                 .andExpect(jsonPath("$.hasPassword", is(true)))
                 .andExpect(jsonPath("$.accessToken", notNullValue()))
-                .andExpect(jsonPath("$.refreshExpiresInSeconds", is((int) ONE_YEAR_IN_SECONDS)));
+                .andExpect(jsonPath("$.refreshExpiresInSeconds", is((int) ONE_YEAR_IN_SECONDS)))
+                .andReturn();
+        AuthResponse loginAuth = objectMapper.readValue(
+                loginResult.getResponse().getContentAsString(), AuthResponse.class);
 
+        // 1. Logout legítimo na sessão de login encerra refresh token e auth_session
+        mockMvc.perform(post("/api/v1/auth/logout")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + loginAuth.accessToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(new LogoutRequest(loginAuth.refreshToken()))))
+                .andExpect(status().isNoContent());
+
+        mockMvc.perform(post("/api/v1/auth/refresh")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(new RefreshTokenRequest(loginAuth.refreshToken()))))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(get("/api/v1/auth/me")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + loginAuth.accessToken()))
+                .andExpect(status().isUnauthorized());
+
+        // 2. Rotação de refresh token e detecção de reuso (revoga todas as sessões ativas no banco)
         RefreshTokenRequest refreshRequest = new RefreshTokenRequest(authResponse.refreshToken());
         MvcResult refreshResult = mockMvc.perform(post("/api/v1/auth/refresh")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -172,15 +192,13 @@ class AuthControllerIntegrationTest {
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code", is("EXPIRED_OR_REVOKED_REFRESH_TOKEN")));
 
-        mockMvc.perform(post("/api/v1/auth/logout")
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + rotatedAuth.accessToken())
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(new LogoutRequest(rotatedAuth.refreshToken()))))
-                .andExpect(status().isNoContent());
-
         mockMvc.perform(post("/api/v1/auth/refresh")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(new RefreshTokenRequest(rotatedAuth.refreshToken()))))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(get("/api/v1/auth/me")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + rotatedAuth.accessToken()))
                 .andExpect(status().isUnauthorized());
     }
 

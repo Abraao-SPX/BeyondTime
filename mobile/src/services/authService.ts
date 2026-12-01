@@ -258,6 +258,32 @@ async function requestJson<T>(
   return (await response.json()) as T;
 }
 
+export interface AuthMeComplianceResponse {
+  userId: string;
+  email: string;
+  role: string;
+  hasPassword: boolean;
+  profileCompleted: boolean;
+  hobbiesCount: number;
+  hobbiesRequirementMet: boolean;
+  biometricEnrolled: boolean;
+  biometricSessionVerified: boolean;
+  mandatoryComplianceMet: boolean;
+  missingRequirements: string[];
+}
+
+export async function fetchAuthMe(
+  session: AuthSession,
+  onSessionRefreshed?: SessionRefreshedCallback
+): Promise<AuthMeComplianceResponse> {
+  return requestAuthedJson<AuthMeComplianceResponse>(
+    session,
+    '/api/v1/auth/me',
+    { method: 'GET' },
+    onSessionRefreshed
+  );
+}
+
 export async function refreshSession(
   refreshToken: string,
   previousSession?: Partial<AuthSession>
@@ -273,7 +299,12 @@ export async function refreshSession(
       typeof refreshed.hasPassword === 'boolean'
         ? refreshed.hasPassword
         : previousSession?.hasPassword,
-    biometricSessionVerified: previousSession?.biometricSessionVerified ? true : undefined,
+    biometricSessionVerified:
+      typeof refreshed.biometricSessionVerified === 'boolean'
+        ? refreshed.biometricSessionVerified
+        : previousSession?.biometricSessionVerified
+          ? true
+          : undefined,
   };
 }
 
@@ -306,8 +337,8 @@ export async function refreshSessionWithLock(
         if (typeof refreshed.hasPassword === 'boolean') {
           session.hasPassword = refreshed.hasPassword;
         }
-        if (refreshed.biometricSessionVerified) {
-          session.biometricSessionVerified = true;
+        if (typeof refreshed.biometricSessionVerified === 'boolean') {
+          session.biometricSessionVerified = refreshed.biometricSessionVerified;
         }
 
         const syncedSession: AuthSession = { ...session };

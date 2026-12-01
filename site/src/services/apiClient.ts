@@ -395,6 +395,26 @@ export async function confirmPasswordReset(
   });
 }
 
+export interface AuthMeComplianceResponse {
+  userId: string;
+  email: string;
+  role: string;
+  hasPassword: boolean;
+  profileCompleted: boolean;
+  hobbiesCount: number;
+  hobbiesRequirementMet: boolean;
+  biometricEnrolled: boolean;
+  biometricSessionVerified: boolean;
+  mandatoryComplianceMet: boolean;
+  missingRequirements: string[];
+}
+
+export async function fetchAuthMe(session: AuthSession): Promise<AuthMeComplianceResponse> {
+  return authedJson<AuthMeComplianceResponse>(session, '/api/v1/auth/me', {
+    method: 'GET',
+  });
+}
+
 export function markSessionBiometricVerified(session: AuthSession): AuthSession {
   const updated: AuthSession = {
     ...session,
@@ -425,8 +445,8 @@ export async function refreshSession(
   if (typeof session.hasPassword !== 'boolean' && typeof previousSession?.hasPassword === 'boolean') {
     session.hasPassword = previousSession.hasPassword;
   }
-  if (previousSession?.biometricSessionVerified) {
-    session.biometricSessionVerified = true;
+  if (typeof session.biometricSessionVerified !== 'boolean') {
+    session.biometricSessionVerified = Boolean(previousSession?.biometricSessionVerified);
   }
   const rememberMe = Boolean(previousSession?.rememberMe);
   session.rememberMe = rememberMe;

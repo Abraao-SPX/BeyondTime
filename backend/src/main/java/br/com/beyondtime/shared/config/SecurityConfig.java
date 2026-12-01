@@ -2,6 +2,7 @@ package br.com.beyondtime.shared.config;
 
 import br.com.beyondtime.shared.security.JwtAuthenticationFilter;
 import br.com.beyondtime.shared.security.LoginRateLimitFilter;
+import br.com.beyondtime.shared.security.MandatoryComplianceFilter;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.annotation.Value;
@@ -38,16 +39,19 @@ public class SecurityConfig {
 
     private final JwtAuthenticationFilter jwtAuthenticationFilter;
     private final LoginRateLimitFilter loginRateLimitFilter;
+    private final MandatoryComplianceFilter mandatoryComplianceFilter;
     private final ObjectMapper objectMapper;
     private final List<String> allowedOrigins;
 
     public SecurityConfig(
             JwtAuthenticationFilter jwtAuthenticationFilter,
             LoginRateLimitFilter loginRateLimitFilter,
+            MandatoryComplianceFilter mandatoryComplianceFilter,
             ObjectMapper objectMapper,
             @Value("${beyondtime.security.cors.allowed-origins:http://localhost:3000,http://localhost:5173,http://localhost:8081,http://localhost:8085,http://127.0.0.1:8085,https://bytime.me,https://www.bytime.me}") String allowedOriginsCsv) {
         this.jwtAuthenticationFilter = jwtAuthenticationFilter;
         this.loginRateLimitFilter = loginRateLimitFilter;
+        this.mandatoryComplianceFilter = mandatoryComplianceFilter;
         this.objectMapper = objectMapper;
         this.allowedOrigins = Arrays.stream(allowedOriginsCsv.split(","))
                 .map(String::trim)
@@ -117,7 +121,8 @@ public class SecurityConfig {
                         })
                 )
                 .addFilterBefore(loginRateLimitFilter, UsernamePasswordAuthenticationFilter.class)
-                .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);
+                .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
+                .addFilterAfter(mandatoryComplianceFilter, JwtAuthenticationFilter.class);
 
         return http.build();
     }

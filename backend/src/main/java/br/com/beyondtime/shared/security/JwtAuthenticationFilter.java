@@ -1,11 +1,14 @@
 package br.com.beyondtime.shared.security;
 
+import br.com.beyondtime.auth.domain.AuthSession;
 import br.com.beyondtime.auth.domain.User;
+import br.com.beyondtime.auth.repository.AuthSessionRepository;
 import br.com.beyondtime.auth.repository.UserRepository;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
@@ -16,6 +19,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.UUID;
 
 @Component
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
@@ -24,10 +28,20 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     private final JwtService jwtService;
     private final UserRepository userRepository;
+    private final AuthSessionRepository authSessionRepository;
 
-    public JwtAuthenticationFilter(JwtService jwtService, UserRepository userRepository) {
+    @Autowired
+    public JwtAuthenticationFilter(
+            JwtService jwtService,
+            UserRepository userRepository,
+            AuthSessionRepository authSessionRepository) {
         this.jwtService = jwtService;
         this.userRepository = userRepository;
+        this.authSessionRepository = authSessionRepository;
+    }
+
+    public JwtAuthenticationFilter(JwtService jwtService, UserRepository userRepository) {
+        this(jwtService, userRepository, null);
     }
 
     @Override
@@ -49,10 +63,23 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 var userOpt = userRepository.findById(tokenPrincipal.userId());
                 if (userOpt.isPresent() && userOpt.get().isActive()) {
                     User user = userOpt.get();
+                    UUID sessionId = tokenPrincipal.sessionId();
+                    if (sessionId != null && authSessionRepository != null) {
+                        boolean sessionActive = authSessionRepository.findByIdAndUserId(sessionId, user.getId())
+                                .map(AuthSession::isActive)
+                                .orElse(false);
+                        if (!sessionActive) {
+                            SecurityContextHolder.clearContext();
+                            filterChain.doFilter(request, response);
+                            return;
+                        }
+                    }
+
                     AuthenticatedUser verifiedPrincipal = new AuthenticatedUser(
                             user.getId(),
                             user.getEmail(),
-                            user.getRole()
+                            user.getRole(),
+                            sessionId
                     );
                     var authority = new SimpleGrantedAuthority("ROLE_" + user.getRole().name());
                     var authToken = new UsernamePasswordAuthenticationToken(

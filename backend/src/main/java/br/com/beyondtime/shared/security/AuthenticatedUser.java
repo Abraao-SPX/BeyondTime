@@ -7,6 +7,10 @@ import java.util.UUID;
 public record AuthenticatedUser(
         UUID userId,
         String email,
-        UserRole role
+        UserRole role,
+        UUID sessionId
 ) {
+    public AuthenticatedUser(UUID userId, String email, UserRole role) {
+        this(userId, email, role, null);
+    }
 }

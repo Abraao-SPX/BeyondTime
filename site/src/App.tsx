@@ -17,11 +17,13 @@ import {
   ApiError,
   clearAuthSession,
   deleteAccountDefinitively,
+  fetchAuthMe,
   fetchMyProfile,
   loadAuthSession,
   logoutAccount,
   markSessionBiometricVerified,
   registerSessionLifecycleCallbacks,
+  saveAuthSession,
   resolveApiAssetUrl,
   type ServerProfile,
 } from './services/apiClient';
@@ -355,13 +357,28 @@ export function App() {
     let active = true;
     setIsLoadingProfile(true);
     setProfileLoadError(null);
-    fetchMyProfile(currentSession)
-      .then((profile) => {
+    Promise.all([
+      fetchMyProfile(currentSession),
+      fetchAuthMe(currentSession).catch(() => null),
+    ])
+      .then(([profile, me]) => {
         if (active) {
           setServerProfile(profile);
           setIsProfileMissing(false);
           setProfileLoadError(null);
           setOrphanNotice(null);
+          // RF-11: Fonte da verdade no PostgreSQL (auth_sessions.biometric_verified_at)
+          if (me && typeof me.biometricSessionVerified === 'boolean') {
+            setAuthSession((prev) => {
+              if (!prev || prev.userId !== currentSession.userId) return prev;
+              const synced: AuthSession = {
+                ...prev,
+                biometricSessionVerified: me.biometricSessionVerified,
+              };
+              saveAuthSession(synced, Boolean(synced.rememberMe));
+              return synced;
+            });
+          }
         }
       })
       .catch((err) => {

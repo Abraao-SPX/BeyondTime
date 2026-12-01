@@ -21,6 +21,9 @@ public class BiometricHandoffSession {
     @Column(name = "user_id", nullable = false)
     private UUID userId;
 
+    @Column(name = "auth_session_id")
+    private UUID authSessionId;
+
     @Column(name = "first_name", nullable = false, length = 100)
     private String firstName;
 
@@ -46,8 +49,19 @@ public class BiometricHandoffSession {
             String firstName,
             OffsetDateTime createdAt,
             OffsetDateTime expiresAt) {
+        this(token, userId, null, firstName, createdAt, expiresAt);
+    }
+
+    public BiometricHandoffSession(
+            String token,
+            UUID userId,
+            UUID authSessionId,
+            String firstName,
+            OffsetDateTime createdAt,
+            OffsetDateTime expiresAt) {
         this.token = token;
         this.userId = userId;
+        this.authSessionId = authSessionId;
         this.firstName = firstName;
         this.status = BiometricHandoffStatus.PENDING;
         this.createdAt = createdAt;
@@ -75,6 +89,10 @@ public class BiometricHandoffSession {
 
     public UUID getUserId() {
         return userId;
+    }
+
+    public UUID getAuthSessionId() {
+        return authSessionId;
     }
 
     public String getFirstName() {
