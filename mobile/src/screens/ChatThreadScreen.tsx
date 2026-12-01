@@ -21,11 +21,17 @@ import {
   CameraIcon,
   ChevronLeftIcon,
   CloseXIcon,
+  HeartIcon,
   MicIcon,
   PlayIcon,
   SendIcon,
   ShieldAlertIcon,
 } from '../components/Icons';
+import { IcebreakerCard } from '../features/chat/IcebreakerCard';
+import type { IcebreakerFetcher } from '../features/chat/icebreakerApi';
+import type { IcebreakerItem } from '../features/chat/icebreakerFallback';
+import { useIcebreakers } from '../features/chat/useIcebreakers';
+import { getHobbyLabelById } from '../services/discoveryService';
 import { TOUCH_TARGET_MIN } from '../theme/theme';
 import { useTheme } from '../theme/ThemeContext';
 import type { ChatConversation, ChatMessage, SendMessageOptions } from '../types/social';
@@ -40,7 +46,7 @@ interface ChatThreadScreenProps {
   ) => Promise<boolean> | boolean | void;
   onBlockContact?: (profileId: string, fullName: string) => void;
   onReportContact?: (conversation: ChatConversation, suggestedRiskLabel?: string) => void;
-  onRequestIcebreakers?: (conversation: ChatConversation) => Promise<string[]>;
+  icebreakerFetcher?: IcebreakerFetcher | null;
 }
 
 interface PendingPhotoSelection {
@@ -90,7 +96,7 @@ export function ChatThreadScreen({
   onSendMessage,
   onBlockContact,
   onReportContact,
-  onRequestIcebreakers,
+  icebreakerFetcher,
 }: ChatThreadScreenProps) {
   const { palette, isDark, fs } = useTheme();
   const [draft, setDraft] = useState('');
@@ -99,8 +105,7 @@ export function ChatThreadScreen({
   const [showBlockModal, setShowBlockModal] = useState(false);
   const [blockSecondsLeft, setBlockSecondsLeft] = useState(BLOCK_CONFIRM_DELAY_SECONDS);
   const [dismissedAlertIds, setDismissedAlertIds] = useState<Record<string, boolean>>({});
-  const [icebreakers, setIcebreakers] = useState<string[]>([]);
-  const [isLoadingIcebreakers, setIsLoadingIcebreakers] = useState(false);
+  const [selectedIcebreakerId, setSelectedIcebreakerId] = useState<string | null>(null);
 
   // Gravação e reprodução real de voz (expo-av, toque único sem precisar segurar)
   const [isRecording, setIsRecording] = useState(false);
@@ -113,36 +118,43 @@ export function ChatThreadScreen({
   const [pendingPhoto, setPendingPhoto] = useState<PendingPhotoSelection | null>(null);
 
   const scrollRef = useRef<ScrollView>(null);
+  const inputRef = useRef<TextInput>(null);
   const recordingRef = useRef<Audio.Recording | null>(null);
   const soundRef = useRef<Audio.Sound | null>(null);
   const handleSendAudioRef = useRef<() => Promise<void>>(async () => undefined);
 
   const firstName = conversation.fullName.split(' ')[0] || conversation.fullName;
+  const isEmptyConversation = conversation.messages.length === 0;
 
-  async function handleRequestBeyondAssistant() {
-    if (isLoadingIcebreakers || !onRequestIcebreakers) return;
-    setIsLoadingIcebreakers(true);
-    try {
-      const suggestions = await onRequestIcebreakers(conversation);
-      if (suggestions.length > 0) {
-        setIcebreakers(suggestions.slice(0, 3));
-      } else {
-        setIcebreakers([
-          `Olá ${firstName}! Que alegria nos conectarmos por aqui em Sergipe!`,
-          `Oi ${firstName}! Você gosta de passear pela Orla de Atalaia?`,
-          `Olá ${firstName}! O que você mais gosta de fazer aos fins de semana?`,
-        ]);
-      }
-    } catch {
-      setIcebreakers([
-        `Olá ${firstName}! Que alegria nos conectarmos por aqui em Sergipe!`,
-        `Oi ${firstName}! Você gosta de passear pela Orla de Atalaia?`,
-        `Olá ${firstName}! O que você mais gosta de fazer aos fins de semana?`,
-      ]);
-    } finally {
-      setIsLoadingIcebreakers(false);
-    }
-  }
+  const {
+    status: icebreakerStatus,
+    suggestions: icebreakerSuggestions,
+    isRegenerateDisabled,
+    regenerate: handleRegenerateIcebreakers,
+  } = useIcebreakers({
+    connectionId: conversation.id,
+    targetUserId: conversation.profileId,
+    isEmptyConversation,
+    fetcher: icebreakerFetcher,
+  });
+
+  useEffect(() => {
+    setSelectedIcebreakerId(null);
+  }, [conversation.id]);
+
+  const handleSelectIcebreaker = (item: IcebreakerItem) => {
+    setSelectedIcebreakerId(item.id);
+    setDraft(item.text);
+    inputRef.current?.focus();
+  };
+
+  const sharedHobbiesSummary =
+    conversation.sharedHobbyIds.length > 0
+      ? conversation.sharedHobbyIds
+          .slice(0, 3)
+          .map((id) => getHobbyLabelById(id))
+          .join(', ')
+      : 'boas conversas e momentos tranquilos';
 
   useEffect(() => {
     return () => {
@@ -586,15 +598,68 @@ export function ChatThreadScreen({
         showsVerticalScrollIndicator={false}
       >
         {conversation.messages.length === 0 ? (
-          <View style={styles.emptyHistoryBox}>
-            <Text
+          <View style={styles.emptyConversationWrap}>
+            {/* Cartão de conexão — frame Chat_Conversa_Individual */}
+            <View
               style={[
-                styles.emptyHistoryText,
-                { color: palette.textSecondary, fontSize: fs(16) },
+                styles.connectionCard,
+                {
+                  backgroundColor: palette.surface,
+                  borderColor: palette.border,
+                },
               ]}
             >
-              Comece uma conversa tranquila com {firstName} no seu tempo.
-            </Text>
+              <View style={styles.connectionHeaderRow}>
+                <View style={styles.connectionTitleWrap}>
+                  <HeartIcon size={18} color={palette.primaryText} filled />
+                  <Text
+                    style={[
+                      styles.connectionTitle,
+                      { color: palette.primaryText, fontSize: fs(15) },
+                    ]}
+                  >
+                    Vocês se conectaram!
+                  </Text>
+                </View>
+                <Text
+                  style={[
+                    styles.connectionSubtag,
+                    { color: palette.textMuted, fontSize: fs(13) },
+                  ]}
+                >
+                  No seu tempo
+                </Text>
+              </View>
+              <Text
+                style={[
+                  styles.connectionBody,
+                  { color: palette.textSecondary, fontSize: fs(14), lineHeight: fs(21) },
+                ]}
+              >
+                Vocês dois gostam de {sharedHobbiesSummary}. Sintam-se à vontade para puxar
+                assunto com calma.
+              </Text>
+            </View>
+
+            {/* Pílula centralizada "Hoje" */}
+            <View
+              style={[
+                styles.todayPill,
+                {
+                  backgroundColor: palette.surface,
+                  borderColor: palette.border,
+                },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.todayPillText,
+                  { color: palette.textSecondary, fontSize: fs(13) },
+                ]}
+              >
+                Hoje
+              </Text>
+            </View>
           </View>
         ) : (
           conversation.messages.map((msg) => {
@@ -1000,79 +1065,19 @@ export function ChatThreadScreen({
         </View>
       ) : null}
 
-      {/* RF-10: Assistente Quebra-Gelo BeyondAssistant (preenche o campo com 1 toque sem auto-enviar) */}
-      {!isRecording && onRequestIcebreakers ? (
-        <View
-          style={[
-            styles.icebreakerBar,
-            { backgroundColor: palette.surface, borderTopColor: palette.border },
-          ]}
-        >
-          <View style={styles.icebreakerTopRow}>
-            <TouchableOpacity
-              onPress={() => void handleRequestBeyondAssistant()}
-              disabled={isLoadingIcebreakers}
-              activeOpacity={0.82}
-              accessibilityRole="button"
-              accessibilityLabel="Sugira uma mensagem quebra-gelo"
-              style={[
-                styles.icebreakerTriggerBtn,
-                { backgroundColor: palette.primarySoft, borderColor: palette.primary },
-              ]}
-            >
-              <Text
-                style={[
-                  styles.icebreakerTriggerText,
-                  { color: palette.primaryText, fontSize: fs(14) },
-                ]}
-              >
-                {isLoadingIcebreakers
-                  ? 'Gerando sugestões...'
-                  : 'Sugira uma mensagem quebra-gelo'}
-              </Text>
-            </TouchableOpacity>
-            {icebreakers.length > 0 ? (
-              <TouchableOpacity
-                onPress={() => setIcebreakers([])}
-                accessibilityRole="button"
-                accessibilityLabel="Ocultar sugestões quebra-gelo"
-                style={styles.icebreakerCloseBtn}
-              >
-                <Text style={{ color: palette.textSecondary, fontWeight: '600', fontSize: fs(13) }}>
-                  Fechar
-                </Text>
-              </TouchableOpacity>
-            ) : null}
-          </View>
-
-          {icebreakers.length > 0 ? (
-            <View style={styles.icebreakerList}>
-              <Text style={{ color: palette.textSecondary, fontSize: fs(12) }}>
-                Toque para preencher abaixo (você revisa antes de enviar):
-              </Text>
-              {icebreakers.map((suggestion) => (
-                <TouchableOpacity
-                  key={suggestion}
-                  onPress={() => {
-                    setDraft(suggestion);
-                    setIcebreakers([]);
-                  }}
-                  activeOpacity={0.82}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Usar sugestão: ${suggestion}`}
-                  style={[
-                    styles.icebreakerChip,
-                    { backgroundColor: palette.background, borderColor: palette.borderStrong },
-                  ]}
-                >
-                  <Text style={{ color: palette.textPrimary, fontSize: fs(14), lineHeight: fs(20) }}>
-                    “{suggestion}”
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-          ) : null}
-        </View>
+      {/* RF-10: Cartão "Ideias para iniciar a conversa" — visível apenas enquanto o chat estiver vazio */}
+      {isEmptyConversation && !isRecording ? (
+        <IcebreakerCard
+          status={icebreakerStatus}
+          suggestions={icebreakerSuggestions}
+          selectedId={selectedIcebreakerId}
+          isRegenerateDisabled={isRegenerateDisabled}
+          onSelectSuggestion={handleSelectIcebreaker}
+          onRegenerate={() => {
+            setSelectedIcebreakerId(null);
+            void handleRegenerateIcebreakers();
+          }}
+        />
       ) : null}
 
       {/* Rodapé: Gravação de voz (sem precisar segurar) OU Caixa ampla + [Foto] [Áudio] [Enviar →] */}
@@ -1143,6 +1148,26 @@ export function ChatThreadScreen({
             { backgroundColor: palette.surface, borderTopColor: palette.border },
           ]}
         >
+          <TouchableOpacity
+            onPress={() => setShowPhotoTray((prev) => !prev)}
+            activeOpacity={0.78}
+            accessibilityRole="button"
+            accessibilityLabel="Enviar foto"
+            accessibilityState={{ expanded: showPhotoTray }}
+            style={[
+              styles.composerCircleOutlineBtn,
+              {
+                backgroundColor: showPhotoTray ? palette.primarySoft : palette.surface,
+                borderColor: showPhotoTray ? palette.primary : palette.border,
+              },
+            ]}
+          >
+            <CameraIcon
+              size={22}
+              color={showPhotoTray ? palette.primaryText : palette.textSecondary}
+            />
+          </TouchableOpacity>
+
           <View
             style={[
               styles.inputPill,
@@ -1153,9 +1178,15 @@ export function ChatThreadScreen({
             ]}
           >
             <TextInput
+              ref={inputRef}
               value={draft}
-              onChangeText={setDraft}
-              placeholder="Mensagem"
+              onChangeText={(text) => {
+                setDraft(text);
+                if (selectedIcebreakerId && text.trim().length === 0) {
+                  setSelectedIcebreakerId(null);
+                }
+              }}
+              placeholder="Inicie uma conversa..."
               placeholderTextColor={palette.textMuted}
               returnKeyType="send"
               onSubmitEditing={handleSendText}
@@ -1168,44 +1199,38 @@ export function ChatThreadScreen({
                 },
               ]}
             />
-
-            <TouchableOpacity
-              onPress={() => setShowPhotoTray((prev) => !prev)}
-              activeOpacity={0.75}
-              accessibilityRole="button"
-              accessibilityLabel="Enviar foto"
-              accessibilityState={{ expanded: showPhotoTray }}
-              style={styles.pillCameraBtn}
-            >
-              <CameraIcon
-                size={24}
-                color={showPhotoTray ? palette.primaryText : palette.textSecondary}
-              />
-            </TouchableOpacity>
           </View>
 
           <TouchableOpacity
-            onPress={draft.trim().length > 0 ? handleSendText : handleStartRecording}
+            onPress={handleStartRecording}
             activeOpacity={0.82}
             accessibilityRole="button"
-            accessibilityLabel={
-              draft.trim().length > 0 ? 'Enviar mensagem' : 'Gravar mensagem de voz'
-            }
-            accessibilityHint={
-              draft.trim().length > 0
-                ? 'Envia a mensagem digitada'
-                : 'Toque uma vez para gravar áudio sem precisar segurar'
-            }
+            accessibilityLabel="Gravar mensagem de voz"
+            accessibilityHint="Toque uma vez para gravar áudio sem precisar segurar"
             style={[
-              styles.circleActionBtn,
-              { backgroundColor: palette.primary },
+              styles.composerMicBtn,
+              { backgroundColor: palette.primarySoft },
             ]}
           >
-            {draft.trim().length > 0 ? (
-              <SendIcon size={22} color="#FFFFFF" />
-            ) : (
-              <MicIcon size={24} color="#FFFFFF" />
-            )}
+            <MicIcon size={22} color={palette.primaryText} />
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            onPress={handleSendText}
+            disabled={isSending || draft.trim().length === 0}
+            activeOpacity={0.82}
+            accessibilityRole="button"
+            accessibilityLabel="Enviar mensagem"
+            accessibilityState={{ disabled: isSending || draft.trim().length === 0 }}
+            style={[
+              styles.circleActionBtn,
+              {
+                backgroundColor: palette.primary,
+                opacity: isSending || draft.trim().length === 0 ? 0.55 : 1,
+              },
+            ]}
+          >
+            <SendIcon size={20} color={palette.textOnPrimary} />
           </TouchableOpacity>
         </View>
       )}
@@ -1691,45 +1716,60 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontWeight: '700',
   },
-  icebreakerBar: {
-    borderTopWidth: 1,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+  emptyConversationWrap: {
+    gap: 14,
+    paddingTop: 4,
+  },
+  connectionCard: {
+    borderRadius: 16,
+    borderWidth: 1.2,
+    padding: 16,
     gap: 8,
   },
-  icebreakerTopRow: {
+  connectionHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
   },
-  icebreakerTriggerBtn: {
-    minHeight: TOUCH_TARGET_MIN,
-    borderRadius: 12,
-    borderWidth: 1.5,
-    paddingHorizontal: 14,
-    justifyContent: 'center',
-    flex: 1,
+  connectionTitleWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 1,
   },
-  icebreakerTriggerText: {
+  connectionTitle: {
     fontWeight: '700',
   },
-  icebreakerCloseBtn: {
-    minHeight: TOUCH_TARGET_MIN,
-    minWidth: TOUCH_TARGET_MIN,
+  connectionSubtag: {
+    fontWeight: '500',
+  },
+  connectionBody: {
+    fontWeight: '400',
+  },
+  todayPill: {
+    alignSelf: 'center',
+    borderRadius: 999,
+    borderWidth: 1,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+  },
+  todayPillText: {
+    fontWeight: '600',
+  },
+  composerCircleOutlineBtn: {
+    width: TOUCH_TARGET_MIN,
+    height: TOUCH_TARGET_MIN,
+    borderRadius: TOUCH_TARGET_MIN / 2,
+    borderWidth: 1.2,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 8,
   },
-  icebreakerList: {
-    gap: 6,
-  },
-  icebreakerChip: {
-    minHeight: TOUCH_TARGET_MIN,
-    borderRadius: 12,
-    borderWidth: 1.5,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
+  composerMicBtn: {
+    width: TOUCH_TARGET_MIN,
+    height: TOUCH_TARGET_MIN,
+    borderRadius: TOUCH_TARGET_MIN / 2,
+    alignItems: 'center',
     justifyContent: 'center',
   },
 });
