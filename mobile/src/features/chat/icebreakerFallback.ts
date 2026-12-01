@@ -7,6 +7,12 @@ export interface IcebreakerItem {
   text: string;
 }
 
+export interface IcebreakerPhraseOption {
+  id: string;
+  title: string;
+  text: string;
+}
+
 export const ALLOWED_ICEBREAKER_EMOJIS = [
   '🎶',
   '🌅',
@@ -188,4 +194,134 @@ export function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<
       }
     );
   });
+}
+
+const TOPIC_EXTRA_PHRASES: Array<{ pattern: RegExp; phrases: readonly string[] }> = [
+  {
+    pattern: /mpb|m[uú]sica|samba|choro|seresta|coral|sertanej/i,
+    phrases: [
+      'Qual cantor ou cantora marcou a sua vida e você sempre gosta de ouvir?',
+      'Tem algum show ou música antiga que você nunca esqueceu?',
+      'Hoje estou ouvindo música brasileira por aqui. Qual canção não sai da sua cabeça?',
+    ],
+  },
+  {
+    pattern: /forr[oó]|dan[cç]a|sal[aã]o/i,
+    phrases: [
+      'Você gosta mais de um forró pé de serra animado ou de uma música mais calma para dançar?',
+      'Qual música de forró faz você lembrar de festas boas de São João?',
+      'Faz tempo que você foi a um baile ou encontro para dançar e se divertir?',
+    ],
+  },
+  {
+    pattern: /orla|praia|mar|p[oô]r do sol|sol/i,
+    phrases: [
+      'Você prefere caminhar cedo na orla ou no fim da tarde vendo o pôr do sol?',
+      'Tem algum cantinho da praia ou da orla onde você gosta de sentar e conversar?',
+      'Caminhar sentindo a brisa do mar renova o dia, não é? Costuma ir quantas vezes na semana?',
+    ],
+  },
+  {
+    pattern: /caminh|passeio|parque|trilha|bicicleta|viag/i,
+    phrases: [
+      'Qual passeio tranquilo você mais gosta de fazer para relaxar no fim de semana?',
+      'Você prefere passear em parques arborizados ou conhecer lugares novos por perto?',
+      'Se pudesse escolher um destino calmo para a próxima viagem, para onde iria?',
+    ],
+  },
+  {
+    pattern: /caf[eé]|ch[aá]|prosa|conversa/i,
+    phrases: [
+      'Um café coado na hora combina com pão de queijo ou bolo caseiro para você?',
+      'Você é do time do café forte pela manhã ou de um chá calmo no fim da tarde?',
+      'Nada melhor que uma boa prosa sem pressa. Qual assunto rende horas de conversa com você?',
+    ],
+  },
+  {
+    pattern: /livro|leitura|hist[oó]ria/i,
+    phrases: [
+      'Qual livro marcou a sua vida e você indicaria com carinho para alguém ler?',
+      'Você prefere histórias reais, romances tranquilos ou crônicas do dia a dia?',
+      'Está lendo algum livro bom agora ou tem um autor favorito de sempre?',
+    ],
+  },
+  {
+    pattern: /planta|jardin|natureza|ecoturismo/i,
+    phrases: [
+      'Você tem alguma planta ou flor em casa de que cuida com mais carinho?',
+      'Gosta mais de cultivar temperos e folhagens ou flores coloridas no jardim?',
+      'Qual praça ou lugar cercado de verde traz mais paz para o seu dia?',
+    ],
+  },
+  {
+    pattern: /culin[aá]ria|comida|receita|cozinh|almo[cç]o|gastronom|feira/i,
+    phrases: [
+      'Qual prato caseiro tem cheiro de almoço de domingo e sempre alegra a sua mesa?',
+      'Você gosta de cozinhar receitas de família ou experimentar sabores novos?',
+      'Tem alguma comida típica sergipana que você faz questão de preparar ou saborear?',
+    ],
+  },
+  {
+    pattern: /pesca|rio|lago/i,
+    phrases: [
+      'O que você mais gosta na pescaria: a tranquilidade do lugar ou a boa companhia?',
+      'Qual rio ou lagoa você guarda na memória como o melhor lugar para descansar?',
+      'Costuma aproveitar a manhã bem cedinho na beira da água para relaxar?',
+    ],
+  },
+  {
+    pattern: /arte|pintura|artesanato|cinema|teatro|fotograf/i,
+    phrases: [
+      'Você costuma gostar mais de cinema, teatro ou de apreciar artesanato e exposições?',
+      'Tem algum filme clássico que você assiste de novo e sempre se emociona?',
+      'Qual atividade artística ou manual faz o seu tempo passar sem perceber?',
+    ],
+  },
+];
+
+const GENERIC_TOPIC_PHRASES: readonly string[] = [
+  'Que bom nos conectarmos por aqui! Como começou o seu interesse por esse assunto?',
+  'Adorei ver que temos esse gosto em comum. Costuma aproveitar isso com frequência?',
+  'Qual lembrança boa esse assunto traz para você hoje?',
+];
+
+/**
+ * Gera exatamente 3 opções distintas de frase (`Ideia 1`, `Ideia 2`, `Ideia 3`)
+ * para o assunto clicado, começando pela frase principal vinda do backend/catálogo.
+ */
+export function buildThreePhrasesForTopic(
+  topic: IcebreakerItem,
+  variantOffset = 0
+): IcebreakerPhraseOption[] {
+  const haystack = `${topic.label} ${topic.emoji} ${topic.text}`;
+  const matchedRule = TOPIC_EXTRA_PHRASES.find((rule) => rule.pattern.test(haystack));
+  const pool = matchedRule ? matchedRule.phrases : GENERIC_TOPIC_PHRASES;
+
+  const candidates: string[] = [];
+  const seen = new Set<string>();
+
+  const pushUnique = (raw: string) => {
+    const clean = raw.trim();
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    candidates.push(clean);
+  };
+
+  if (variantOffset === 0) {
+    pushUnique(topic.text);
+  }
+
+  for (let i = 0; i < pool.length; i += 1) {
+    pushUnique(pool[(i + variantOffset) % pool.length]);
+  }
+  pushUnique(topic.text);
+  for (const fallback of GENERIC_TOPIC_PHRASES) {
+    pushUnique(fallback);
+  }
+
+  return candidates.slice(0, 3).map((text, idx) => ({
+    id: `${topic.id}-opt-${variantOffset}-${idx + 1}`,
+    title: `Ideia ${idx + 1}`,
+    text,
+  }));
 }

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ALLOWED_ICEBREAKER_EMOJIS,
+  buildThreePhrasesForTopic,
   LOCAL_ICEBREAKER_FALLBACK_CATALOG,
   mapBackendResponseToIcebreakers,
   pickLocalFallbackIcebreakers,
@@ -169,5 +170,15 @@ describe('RF-10 BeyondAssistant — useIcebreakers, fallback e contrato real', (
     messages.push({ id: 'm1', text: draft });
     expect(sendSpy).toHaveBeenCalledTimes(1);
     expect(shouldShowIcebreakerCard()).toBe(false);
+  });
+
+  it('ao clicar em qualquer assunto, gera exatamente 3 opções distintas (Ideia 1, Ideia 2, Ideia 3)', () => {
+    for (const topic of LOCAL_ICEBREAKER_FALLBACK_CATALOG) {
+      const options = buildThreePhrasesForTopic(topic);
+      expect(options).toHaveLength(3);
+      expect(options.map((o) => o.title)).toEqual(['Ideia 1', 'Ideia 2', 'Ideia 3']);
+      const uniqueTexts = new Set(options.map((o) => o.text));
+      expect(uniqueTexts.size).toBe(3);
+    }
   });
 });
