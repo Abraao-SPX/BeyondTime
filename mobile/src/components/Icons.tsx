@@ -459,3 +459,13 @@ export function LightbulbIcon({ size = 20, color = '#A90025' }: IconProps) {
     </Svg>
   );
 }
+
+export function MoreHorizontalIcon({ size = 22, color = '#2A1A20' }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Circle cx={5} cy={12} r={1.8} fill={color} />
+      <Circle cx={12} cy={12} r={1.8} fill={color} />
+      <Circle cx={19} cy={12} r={1.8} fill={color} />
+    </Svg>
+  );
+}

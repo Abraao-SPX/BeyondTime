@@ -19,10 +19,12 @@ import * as FileSystem from 'expo-file-system';
 import * as ImagePicker from 'expo-image-picker';
 import {
   CameraIcon,
+  CheckIcon,
   ChevronLeftIcon,
   CloseXIcon,
   HeartIcon,
   MicIcon,
+  MoreHorizontalIcon,
   PlayIcon,
   SendIcon,
   ShieldAlertIcon,
@@ -103,9 +105,11 @@ export function ChatThreadScreen({
   const [isSending, setIsSending] = useState(false);
   const [imgError, setImgError] = useState(false);
   const [showBlockModal, setShowBlockModal] = useState(false);
+  const [showMoreMenu, setShowMoreMenu] = useState(false);
   const [blockSecondsLeft, setBlockSecondsLeft] = useState(BLOCK_CONFIRM_DELAY_SECONDS);
   const [dismissedAlertIds, setDismissedAlertIds] = useState<Record<string, boolean>>({});
   const [selectedIcebreakerId, setSelectedIcebreakerId] = useState<string | null>(null);
+  const [selectedIcebreakerText, setSelectedIcebreakerText] = useState<string | null>(null);
 
   // Gravação e reprodução real de voz (expo-av, toque único sem precisar segurar)
   const [isRecording, setIsRecording] = useState(false);
@@ -140,10 +144,13 @@ export function ChatThreadScreen({
 
   useEffect(() => {
     setSelectedIcebreakerId(null);
+    setSelectedIcebreakerText(null);
+    setShowMoreMenu(false);
   }, [conversation.id]);
 
   const handleSelectIcebreaker = (item: IcebreakerItem) => {
     setSelectedIcebreakerId(item.id);
+    setSelectedIcebreakerText(item.text);
     setDraft(item.text);
     inputRef.current?.focus();
   };
@@ -477,7 +484,7 @@ export function ChatThreadScreen({
       style={[styles.container, { backgroundColor: palette.background }]}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
-      {/* Topo da conversa: seta voltar + avatar + nome, idade e status verificado à esquerda */}
+      {/* Cabeçalho fiel ao frame Chat_Conversa_Individual */}
       <View
         style={[
           styles.header,
@@ -489,30 +496,47 @@ export function ChatThreadScreen({
           activeOpacity={0.75}
           accessibilityRole="button"
           accessibilityLabel="Voltar para Conversas"
-          style={styles.backIconBtn}
+          style={[
+            styles.headerCircleBtn,
+            { backgroundColor: palette.surface, borderColor: palette.border },
+          ]}
         >
-          <ChevronLeftIcon size={24} color={palette.textPrimary} />
+          <ChevronLeftIcon size={22} color={palette.textPrimary} />
         </TouchableOpacity>
 
         <View style={styles.contactBlock}>
-          {!imgError && conversation.photoUrl ? (
-            <Image
-              source={{ uri: conversation.photoUrl }}
-              style={styles.headerAvatar}
-              onError={() => setImgError(true)}
-            />
-          ) : (
-            <View
-              style={[
-                styles.headerAvatarFallback,
-                { backgroundColor: palette.primarySoft, borderColor: palette.border },
-              ]}
-            >
-              <Text style={[styles.initials, { color: palette.primaryText }]}>
-                {initials}
-              </Text>
-            </View>
-          )}
+          <View style={styles.headerAvatarWrap}>
+            {!imgError && conversation.photoUrl ? (
+              <Image
+                source={{ uri: conversation.photoUrl }}
+                style={styles.headerAvatar}
+                onError={() => setImgError(true)}
+              />
+            ) : (
+              <View
+                style={[
+                  styles.headerAvatarFallback,
+                  { backgroundColor: palette.primarySoft, borderColor: palette.border },
+                ]}
+              >
+                <Text style={[styles.initials, { color: palette.primaryText }]}>
+                  {initials}
+                </Text>
+              </View>
+            )}
+            {conversation.verified ? (
+              <View
+                accessibilityLabel="Perfil verificado"
+                style={[
+                  styles.avatarVerifiedBadge,
+                  { backgroundColor: palette.verifiedText, borderColor: palette.surface },
+                ]}
+              >
+                <CheckIcon size={11} color="#FFFFFF" />
+              </View>
+            ) : null}
+          </View>
+
           <View style={styles.contactTextCol}>
             <Text
               numberOfLines={1}
@@ -523,33 +547,40 @@ export function ChatThreadScreen({
             >
               {conversation.fullName}, {conversation.age}
             </Text>
-            <Text
-              numberOfLines={1}
-              style={[
-                styles.contactStatus,
-                { color: palette.verifiedText, fontSize: fs(14) },
-              ]}
-            >
-              {conversation.verified
-                ? 'Verificado • ativo agora'
-                : `${conversation.city} • ativo agora`}
-            </Text>
+            <View style={styles.onlineStatusRow}>
+              <View
+                style={[
+                  styles.onlineGreenDot,
+                  { backgroundColor: palette.verifiedText },
+                ]}
+              />
+              <Text
+                numberOfLines={1}
+                style={[
+                  styles.contactStatus,
+                  { color: palette.textSecondary, fontSize: fs(13) },
+                ]}
+              >
+                Online agora · {conversation.city}
+              </Text>
+            </View>
           </View>
         </View>
 
-        {onBlockContact && (
+        {(onBlockContact || onReportContact) ? (
           <TouchableOpacity
-            onPress={() => setShowBlockModal(true)}
+            onPress={() => setShowMoreMenu(true)}
             activeOpacity={0.75}
             accessibilityRole="button"
-            accessibilityLabel={`Bloquear ${conversation.fullName}`}
-            style={[styles.blockHeaderBtn, { borderColor: palette.border }]}
+            accessibilityLabel={`Mais opções para ${conversation.fullName}`}
+            style={[
+              styles.headerCircleBtn,
+              { backgroundColor: palette.surface, borderColor: palette.border },
+            ]}
           >
-            <Text style={[styles.blockHeaderBtnText, { color: palette.textSecondary }]}>
-              Bloquear
-            </Text>
+            <MoreHorizontalIcon size={20} color={palette.textPrimary} />
           </TouchableOpacity>
-        )}
+        ) : null}
       </View>
 
       {/* Faixa suave e discreta contra pedidos financeiros + atalho Denúncia Rápida RF-12 */}
@@ -1182,20 +1213,22 @@ export function ChatThreadScreen({
               value={draft}
               onChangeText={(text) => {
                 setDraft(text);
-                if (selectedIcebreakerId && text.trim().length === 0) {
+                if (selectedIcebreakerId && text !== selectedIcebreakerText) {
                   setSelectedIcebreakerId(null);
+                  setSelectedIcebreakerText(null);
                 }
               }}
+              multiline
+              maxLength={1000}
               placeholder="Inicie uma conversa..."
               placeholderTextColor={palette.textMuted}
-              returnKeyType="send"
-              onSubmitEditing={handleSendText}
               accessibilityLabel={`Escreva uma mensagem para ${firstName}`}
               style={[
                 styles.inputBox,
                 {
                   color: palette.textPrimary,
                   fontSize: fs(16),
+                  lineHeight: fs(22),
                 },
               ]}
             />
@@ -1233,6 +1266,73 @@ export function ChatThreadScreen({
             <SendIcon size={20} color={palette.textOnPrimary} />
           </TouchableOpacity>
         </View>
+      )}
+
+      {showMoreMenu && (
+        <Modal
+          visible={showMoreMenu}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setShowMoreMenu(false)}
+        >
+          <View style={styles.modalOverlay}>
+            <View
+              style={[
+                styles.blockModalBox,
+                { backgroundColor: palette.surface, borderColor: palette.border },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.blockModalTitle,
+                  { color: palette.textPrimary, fontSize: fs(19) },
+                ]}
+              >
+                Opções da conversa
+              </Text>
+              {onBlockContact ? (
+                <TouchableOpacity
+                  onPress={() => {
+                    setShowMoreMenu(false);
+                    setShowBlockModal(true);
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Bloquear ${conversation.fullName}`}
+                  style={[styles.moreMenuOptionBtn, { borderColor: palette.border }]}
+                >
+                  <Text style={{ color: palette.textPrimary, fontSize: fs(16), fontWeight: '600' }}>
+                    Bloquear {firstName}
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+              {onReportContact ? (
+                <TouchableOpacity
+                  onPress={() => {
+                    setShowMoreMenu(false);
+                    onReportContact(conversation);
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Denunciar ${conversation.fullName}`}
+                  style={[styles.moreMenuOptionBtn, { borderColor: palette.errorText }]}
+                >
+                  <Text style={{ color: palette.errorText, fontSize: fs(16), fontWeight: '700' }}>
+                    Denunciar {firstName}
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+              <TouchableOpacity
+                onPress={() => setShowMoreMenu(false)}
+                accessibilityRole="button"
+                accessibilityLabel="Fechar opções da conversa"
+                style={[styles.moreMenuOptionBtn, { borderColor: palette.border }]}
+              >
+                <Text style={{ color: palette.textSecondary, fontSize: fs(15), fontWeight: '600' }}>
+                  Fechar
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </Modal>
       )}
 
       {showBlockModal && (
@@ -1606,7 +1706,7 @@ const styles = StyleSheet.create({
   },
   composerWrapper: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-end',
     borderTopWidth: 1.5,
     paddingHorizontal: 12,
     paddingVertical: 10,
@@ -1614,18 +1714,20 @@ const styles = StyleSheet.create({
   },
   inputPill: {
     flex: 1,
-    height: 54,
-    borderRadius: 27,
+    minHeight: TOUCH_TARGET_MIN,
+    maxHeight: 124,
+    borderRadius: 24,
     borderWidth: 1.5,
     flexDirection: 'row',
     alignItems: 'center',
-    paddingLeft: 18,
-    paddingRight: 4,
+    paddingHorizontal: 16,
+    paddingVertical: 6,
   },
   inputBox: {
     flex: 1,
-    height: 52,
-    paddingVertical: 0,
+    minHeight: 36,
+    maxHeight: 108,
+    paddingVertical: 4,
     textAlignVertical: 'center',
   },
   pillCameraBtn: {
@@ -1762,6 +1864,46 @@ const styles = StyleSheet.create({
     height: TOUCH_TARGET_MIN,
     borderRadius: TOUCH_TARGET_MIN / 2,
     borderWidth: 1.2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  headerCircleBtn: {
+    width: TOUCH_TARGET_MIN,
+    height: TOUCH_TARGET_MIN,
+    borderRadius: TOUCH_TARGET_MIN / 2,
+    borderWidth: 1.2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  headerAvatarWrap: {
+    position: 'relative',
+  },
+  avatarVerifiedBadge: {
+    position: 'absolute',
+    right: -2,
+    bottom: -2,
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    borderWidth: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  onlineStatusRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  onlineGreenDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+  },
+  moreMenuOptionBtn: {
+    minHeight: TOUCH_TARGET_MIN,
+    borderRadius: 12,
+    borderWidth: 1.2,
+    paddingHorizontal: 14,
     alignItems: 'center',
     justifyContent: 'center',
   },
