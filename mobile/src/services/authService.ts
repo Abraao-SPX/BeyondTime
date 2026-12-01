@@ -32,6 +32,7 @@ export interface AuthSession {
   role: string;
   authProvider?: AuthProviderType;
   hasPassword?: boolean;
+  biometricSessionVerified?: boolean;
 }
 
 export interface ServerProfile {
@@ -150,10 +151,39 @@ export async function loadStoredAuthSession(): Promise<AuthSession | null> {
       role: typeof parsed.role === 'string' ? parsed.role : 'USER',
       authProvider: parsed.authProvider,
       hasPassword: typeof parsed.hasPassword === 'boolean' ? parsed.hasPassword : undefined,
+      biometricSessionVerified:
+        typeof parsed.biometricSessionVerified === 'boolean'
+          ? parsed.biometricSessionVerified
+          : undefined,
     };
   } catch {
     return null;
   }
+}
+
+/**
+ * RF-11: Marca a sessão autenticada atual como validada biometricamente e persiste no SecureStore.
+ */
+export async function markSessionBiometricVerified(session: AuthSession): Promise<AuthSession> {
+  const updated: AuthSession = {
+    ...session,
+    biometricSessionVerified: true,
+  };
+  await saveStoredAuthSession(updated);
+  return updated;
+}
+
+/**
+ * RF-11: Portão Biométrico Obrigatório (fail-closed) — mesma regra do site (App.tsx).
+ * - 1º acesso: exige cadastro biométrico (/register + prova de vida) para conceder o Selo 50+.
+ * - Próximos logins: exige reconhecimento facial 1:1 (/verify + prova de vida) na sessão atual.
+ */
+export function needsMandatoryBiometricGate(
+  session: AuthSession | null,
+  profile: Pick<ServerProfile, 'verifiedBadge50plus'> | null
+): boolean {
+  if (!session || !profile) return false;
+  return profile.verifiedBadge50plus !== true || session.biometricSessionVerified !== true;
 }
 
 export async function clearStoredAuthSession(): Promise<void> {
@@ -243,6 +273,7 @@ export async function refreshSession(
       typeof refreshed.hasPassword === 'boolean'
         ? refreshed.hasPassword
         : previousSession?.hasPassword,
+    biometricSessionVerified: previousSession?.biometricSessionVerified ? true : undefined,
   };
 }
 
@@ -260,6 +291,7 @@ export async function refreshSessionWithLock(
     const previousSnapshot: Partial<AuthSession> = {
       authProvider: session.authProvider,
       hasPassword: session.hasPassword,
+      biometricSessionVerified: session.biometricSessionVerified,
     };
 
     inFlightRefreshPromise = refreshSession(session.refreshToken, previousSnapshot)
@@ -273,6 +305,9 @@ export async function refreshSessionWithLock(
         }
         if (typeof refreshed.hasPassword === 'boolean') {
           session.hasPassword = refreshed.hasPassword;
+        }
+        if (refreshed.biometricSessionVerified) {
+          session.biometricSessionVerified = true;
         }
 
         const syncedSession: AuthSession = { ...session };

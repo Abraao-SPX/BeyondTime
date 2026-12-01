@@ -1,39 +1,42 @@
 /**
- * RF11 — Validação Facial com Prova de Vida e Selo de Verificado 50+
+ * RF-11 — Captura Biométrica Facial com Prova de Vida (Mobile Oficial BeyondTime)
  *
- * Cliente do microsserviço `reconhecimento-facial` (FastAPI + YuNet + SFace + MiniFASNetV2):
- *   1. GET  /challenge  → recebe cores aleatórias + session_token (expira em 2 min)
- *   2. Grava vídeo curto pela câmera frontal enquanto a tela pisca as cores
- *      (o servidor confere o reflexo ΔRGB na pele → bloqueia fotos/telas/máscaras)
- *   3. POST /register   → cadastra o rosto de referência do usuário (1ª vez)
- *      POST /verify     → compara 1:1 com o rosto cadastrado e devolve jwt_token
- *
- * UX Defensiva 50+ (RF06): botões ≥ 48dp, botão "Voltar" visível,
- * ícones sempre com rótulo em texto e nenhum gesto complexo.
+ * Experiência alinhada 100% à tela moderna do site (MobileFacialHandoffPage.tsx):
+ *   1. Abre diretamente a câmera frontal dentro da moldura oval no tema oficial BeyondTime (RF-09)
+ *      — sem telas intermediárias técnicas, sem botões manuais de "Cadastrar / Verificar"
+ *      e sem exigir permissão de microfone (gravação sempre em mute).
+ *   2. Ao tocar em "Começar" (ou no oval), executa contagem regressiva limpa de 3 segundos (3, 2, 1).
+ *   3. Durante a contagem e os flashes de cor (ΔRGB), oculta todos os cartões/textos/botões e
+ *      ilumina a tela inteira com as cores puras do desafio (/biometrics/challenge), reduzindo
+ *      suavemente o oval para maximizar a luz refletida no rosto.
+ *   4. Envia o vídeo exclusivamente pelo backend Java autenticado
+ *      (POST /api/v1/profiles/me/biometrics/submit-video), que decide automaticamente entre
+ *      cadastro inicial (/register) ou reconhecimento 1:1 (/verify) e concede o Selo 50+.
  */
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  ScrollView,
+  Pressable,
   StyleSheet,
   Text,
-  TextInput,
-  TouchableOpacity,
+  useWindowDimensions,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { CameraView, useCameraPermissions, useMicrophonePermissions } from 'expo-camera';
+import { CameraView, useCameraPermissions } from 'expo-camera';
+import { StatusBar } from 'expo-status-bar';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { AccessibleButton } from '../components/AccessibleButton';
+import { CameraIcon, RefreshIcon, ShieldCheckIcon } from '../components/Icons';
+import { OnboardingHeader } from '../components/OnboardingHeader';
 import { BIOMETRIA_API_URL } from '../config/env';
 import {
-  fetchMyBiometricEnrollmentStatus,
   submitMyBiometricVideo,
-  verifyMyBiometrics,
   type AuthSession,
   type VerifyBiometricsResponse,
 } from '../services/authService';
+import { useTheme } from '../theme/ThemeContext';
 
-const DEFAULT_API_URL = BIOMETRIA_API_URL;
-const REQUEST_TIMEOUT_MS = 30000;
+const CHALLENGE_TIMEOUT_MS = 15000;
 
 const COLOR_MAP: Record<string, string> = {
   VERMELHO: '#FF0000',
@@ -41,8 +44,7 @@ const COLOR_MAP: Record<string, string> = {
   VERDE: '#00FF00',
 };
 
-type Mode = 'REGISTER' | 'VERIFY';
-type Stage = 'START' | 'CAMERA' | 'RECORDING' | 'PROCESSING' | 'RESULT';
+type CaptureStage = 'ready' | 'countdown' | 'recording' | 'processing' | 'error';
 
 interface ChallengeResponse {
   session_token: string;
@@ -50,26 +52,22 @@ interface ChallengeResponse {
   flash_duration_ms: number;
 }
 
-interface BiometriaResult {
-  success?: boolean; // /register
-  verified?: boolean; // /verify
-  is_live?: boolean;
-  distance?: number;
-  threshold?: number;
-  jwt_token?: string | null;
-  reason?: string;
-  status?: string;
-  error?: string;
-  detail?: string;
-}
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-async function fetchWithTimeout(url: string, init: RequestInit = {}) {
+async function fetchChallenge(biometricsBaseUrl: string): Promise<ChallengeResponse> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), CHALLENGE_TIMEOUT_MS);
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    const res = await fetch(`${biometricsBaseUrl}/challenge`, { signal: controller.signal });
+    if (!res.ok) {
+      throw new Error(`Serviço de biometria indisponível no momento (HTTP ${res.status}).`);
+    }
+    return (await res.json()) as ChallengeResponse;
+  } catch (err: unknown) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error('O servidor demorou para responder. Verifique sua internet e tente novamente.');
+    }
+    throw err;
   } finally {
     clearTimeout(timer);
   }
@@ -77,517 +75,592 @@ async function fetchWithTimeout(url: string, init: RequestInit = {}) {
 
 export interface FaceCaptureScreenProps {
   session?: AuthSession | null;
-  defaultFirstName?: string;
-  defaultMode?: Mode;
+  isAlreadyEnrolled?: boolean;
   onCancel?: () => void;
-  onVerified?: (photoUri: string, result: VerifyBiometricsResponse | BiometriaResult) => void;
-  onCapturedPreview?: (photoUri: string) => void;
+  onVerified?: (photoUri: string, result: VerifyBiometricsResponse) => void;
 }
 
 export default function FaceCaptureScreen({
   session,
-  defaultFirstName,
-  defaultMode = 'REGISTER',
+  isAlreadyEnrolled = false,
   onCancel,
   onVerified,
 }: FaceCaptureScreenProps = {}) {
+  const { palette, isDark, fs } = useTheme();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
-  const [micPermission, requestMicPermission] = useMicrophonePermissions();
+
   const cameraRef = useRef<CameraView>(null);
+  const isMountedRef = useRef(true);
+  const sequenceLockRef = useRef(false);
+  const countdownTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  const [serverUrl, setServerUrl] = useState(DEFAULT_API_URL);
-  const [showSettings, setShowSettings] = useState(false);
-  const [mode, setMode] = useState<Mode>(defaultMode);
-  const [userId, setUserId] = useState(session?.userId ?? '');
-  const [firstName, setFirstName] = useState(defaultFirstName ?? '');
-  const [badgeGrantResult, setBadgeGrantResult] = useState<VerifyBiometricsResponse | null>(null);
-
-  const [stage, setStage] = useState<Stage>('START');
+  const [stage, setStage] = useState<CaptureStage>('ready');
   const [cameraReady, setCameraReady] = useState(false);
+  const [countdown, setCountdown] = useState<number | null>(null);
   const [flashColor, setFlashColor] = useState<string | null>(null);
-  const [statusMessage, setStatusMessage] = useState('');
-  const [result, setResult] = useState<BiometriaResult | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const baseUrl = serverUrl.trim().replace(/\/$/, '');
-  const permissionsGranted = !!cameraPermission?.granted && !!micPermission?.granted;
+  const clearCountdownTimer = useCallback(() => {
+    if (countdownTimerRef.current !== null) {
+      clearInterval(countdownTimerRef.current);
+      countdownTimerRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
-    if (cameraPermission && !cameraPermission.granted) requestCameraPermission();
-    if (micPermission && !micPermission.granted) requestMicPermission();
-  }, [cameraPermission, micPermission]);
-
-  // SEC-CRIT-01: Consulta via backend Java se o usuário já possui biometria cadastrada
-  useEffect(() => {
-    let cancelled = false;
-    if (!session?.accessToken) return;
-    fetchMyBiometricEnrollmentStatus(session)
-      .then((enrolled) => {
-        if (!cancelled) {
-          setMode(enrolled ? 'VERIFY' : 'REGISTER');
-        }
-      })
-      .catch(() => {
-        // Mantém defaultMode se não for possível consultar previamente
-      });
+    isMountedRef.current = true;
     return () => {
-      cancelled = true;
+      isMountedRef.current = false;
+      clearCountdownTimer();
     };
-  }, [session?.accessToken]);
+  }, [clearCountdownTimer]);
 
-  const canStart =
-    Boolean(session?.accessToken) ||
-    (userId.trim().length > 0 && (mode === 'VERIFY' || firstName.trim().length > 0));
+  // Solicita permissão apenas da câmera (gravação sempre em mute — não exige microfone)
+  useEffect(() => {
+    if (cameraPermission && !cameraPermission.granted && cameraPermission.canAskAgain) {
+      void requestCameraPermission();
+    }
+  }, [cameraPermission, requestCameraPermission]);
 
-  const goBack = () => {
-    setStage('START');
-    setFlashColor(null);
-    setResult(null);
+  const executeRecordingSequence = useCallback(async () => {
+    if (!isMountedRef.current) return;
+
+    if (!session?.accessToken) {
+      sequenceLockRef.current = false;
+      setErrorMessage('Sua sessão expirou. Volte e faça login novamente para validar seu rosto.');
+      setStage('error');
+      return;
+    }
+
+    if (!cameraRef.current) {
+      sequenceLockRef.current = false;
+      setErrorMessage('A câmera não está pronta ainda. Aguarde um instante e tente novamente.');
+      setStage('error');
+      return;
+    }
+
+    setStage('recording');
+    setCountdown(null);
     setErrorMessage(null);
-    setCameraReady(false);
-  };
-
-  const fail = (msg: string) => {
-    setFlashColor(null);
-    setErrorMessage(msg);
-    setStage('RESULT');
-  };
-
-  const runLiveness = async () => {
-    if (!cameraRef.current || !cameraReady) return;
-    setStage('RECORDING');
-    setErrorMessage(null);
-    setResult(null);
 
     try {
-      // 1. Desafio dinâmico (cores + token de sessão — endpoint público /biometrics/challenge)
-      setStatusMessage('Preparando o teste...');
-      const chRes = await fetchWithTimeout(`${baseUrl}/challenge`);
-      if (!chRes.ok) throw new Error(`Servidor respondeu HTTP ${chRes.status} no desafio.`);
-      const challenge: ChallengeResponse = await chRes.json();
+      const biometricsBaseUrl = BIOMETRIA_API_URL.trim().replace(/\/+$/, '');
+      const challenge = await fetchChallenge(biometricsBaseUrl);
+      if (!isMountedRef.current) return;
 
-      // 2. Grava o vídeo enquanto a tela pisca as cores do desafio (flashes suaves >= 950ms)
-      setStatusMessage('Olhe para a tela e não se mexa');
-      const recordPromise = cameraRef.current.recordAsync({ maxDuration: 8 });
-      await sleep(250);
+      // Baseline escuro inicial + flashes lentos sincronizados com validar_reflexo_delta_rgb
       setFlashColor('#000000');
-      await sleep(300);
-      const flashDuration = Math.max(950, challenge.flash_duration_ms || 1050);
-      for (const color of challenge.colors) {
-        setFlashColor(COLOR_MAP[color] || '#FFFFFF');
-        await sleep(flashDuration);
-      }
-      setFlashColor('#000000');
-      await sleep(400);
-      cameraRef.current?.stopRecording();
-      const video = await recordPromise;
-      setFlashColor(null);
-      await sleep(400); // tempo para o SO finalizar a escrita do MP4
-
-      if (!video?.uri) throw new Error('A câmera não conseguiu gravar o vídeo.');
-
-      // 3. Envia o vídeo de prova de vida
-      setStage('PROCESSING');
-      setStatusMessage(
-        mode === 'REGISTER'
-          ? 'Cadastrando seu rosto e validando prova de vida...'
-          : 'Conferindo sua identidade e validando prova de vida...'
-      );
-
-      // SEC-CRIT-01: Fluxo autenticado passa exclusivamente pelo backend Java (/api/v1/profiles/me/biometrics/submit-video),
-      // que extrai o userId do Bearer JWT, envia ao Python com X-Internal-Api-Key e já concede o Selo 50+.
-      if (session?.accessToken) {
-        const grantedBadge = await submitMyBiometricVideo(session, {
-          videoUri: video.uri,
-          expectedColors: challenge.colors.join(','),
-          sessionToken: challenge.session_token,
-        });
-
-        setBadgeGrantResult(grantedBadge);
-        const mappedResult: BiometriaResult = {
-          success: grantedBadge.verifiedBadge50plus,
-          verified: grantedBadge.verifiedBadge50plus,
-          is_live: grantedBadge.livenessPassed,
-          distance: grantedBadge.similarityDistance ?? undefined,
-          status: grantedBadge.verificationStatus,
-        };
-        setResult(mappedResult);
-        setStage('RESULT');
-
-        if (grantedBadge.verifiedBadge50plus && onVerified) {
-          onVerified(video.uri, grantedBadge);
-        }
+      const recordPromise = cameraRef.current.recordAsync({ maxDuration: 10 });
+      await sleep(550);
+      if (!isMountedRef.current) {
+        cameraRef.current?.stopRecording();
         return;
       }
 
-      // Fallback legado apenas para testes locais sem sessão autenticada
-      const form = new FormData();
-      form.append('expected_colors', challenge.colors.join(','));
-      form.append('session_token', challenge.session_token);
-      form.append('user_id', userId.trim());
-      if (mode === 'REGISTER') form.append('name', firstName.trim());
-      form.append('video', {
-        uri: video.uri.startsWith('file://') ? video.uri : `file://${video.uri}`,
-        name: 'liveness.mp4',
-        type: 'video/mp4',
-      } as any);
-
-      const endpoint = mode === 'REGISTER' ? '/register' : '/verify';
-      const res = await fetchWithTimeout(`${baseUrl}${endpoint}`, { method: 'POST', body: form });
-      const data: BiometriaResult = await res.json().catch(() => ({}));
-
-      if (res.status === 429) {
-        throw new Error('Muitas tentativas seguidas. Aguarde 1 minuto e tente de novo.');
-      }
-      if (!res.ok) {
-        throw new Error(data.detail || `Servidor respondeu HTTP ${res.status}.`);
+      const flashDuration = Math.max(950, challenge.flash_duration_ms || 1050);
+      for (const color of challenge.colors) {
+        if (!isMountedRef.current) {
+          cameraRef.current?.stopRecording();
+          return;
+        }
+        setFlashColor(COLOR_MAP[color] || '#FFFFFF');
+        await sleep(flashDuration);
       }
 
-      const approvedByPython = mode === 'REGISTER' ? !!data.success : !!data.verified;
-      setResult(data);
-      setStage('RESULT');
+      setFlashColor('#000000');
+      await sleep(300);
+      cameraRef.current?.stopRecording();
+      const video = await recordPromise;
+      setFlashColor(null);
+      await sleep(350); // tempo para o SO finalizar a escrita do arquivo MP4
 
-      if (approvedByPython && onVerified) {
-        onVerified(video.uri, data);
+      if (!isMountedRef.current) return;
+      if (!video?.uri) {
+        throw new Error('Não foi possível capturar o vídeo pela câmera. Tente novamente.');
       }
-    } catch (err: any) {
-      const raw = err?.message || '';
-      const msg =
-        err?.name === 'AbortError' || raw.includes('Network request failed')
-          ? `Não foi possível falar com o servidor (${baseUrl}). Confira sua conexão com a internet.`
-          : raw || 'Falha inesperada no teste.';
-      fail(msg);
+
+      setStage('processing');
+      const grantedBadge = await submitMyBiometricVideo(session, {
+        videoUri: video.uri,
+        expectedColors: challenge.colors.join(','),
+        sessionToken: challenge.session_token,
+      });
+
+      if (!isMountedRef.current) return;
+
+      if (!grantedBadge.verifiedBadge50plus) {
+        throw new Error(
+          grantedBadge.message ||
+            'Não foi possível confirmar sua prova de vida. Fique de frente para a tela em um local bem iluminado e tente novamente.'
+        );
+      }
+
+      sequenceLockRef.current = false;
+      onVerified?.(video.uri, grantedBadge);
+    } catch (err: unknown) {
+      if (!isMountedRef.current) return;
+      setFlashColor(null);
+      setCountdown(null);
+      sequenceLockRef.current = false;
+      const raw = err instanceof Error ? err.message : '';
+      const friendly =
+        raw && !raw.includes('Network request failed')
+          ? raw
+          : 'Não foi possível concluir a verificação agora. Confira sua conexão com a internet e tente novamente.';
+      setErrorMessage(friendly);
+      setStage('error');
     }
-  };
+  }, [onVerified, session]);
 
-  const testConnection = async () => {
-    try {
-      const res = await fetchWithTimeout(`${baseUrl}/health`);
-      const data = await res.json();
-      setErrorMessage(null);
-      setStatusMessage(
-        res.ok
-          ? `Conectado ✅ (versão ${data.version ?? '?'}, anti-spoofing: ${data.anti_spoofing ?? '?'})`
-          : `Servidor respondeu HTTP ${res.status}`,
-      );
-    } catch {
-      setStatusMessage(`Sem conexão com ${baseUrl} ❌`);
-    }
-  };
+  const startCountdownAndCapture = useCallback(() => {
+    if (sequenceLockRef.current || !cameraReady) return;
+    sequenceLockRef.current = true;
 
-  // ---------------------------------------------------------------- Permissões
-  if (!cameraPermission || !micPermission) {
+    clearCountdownTimer();
+    setErrorMessage(null);
+    setFlashColor(null);
+    setCountdown(3);
+    setStage('countdown');
+
+    let remaining = 3;
+    countdownTimerRef.current = setInterval(() => {
+      remaining -= 1;
+      if (!isMountedRef.current) {
+        clearCountdownTimer();
+        return;
+      }
+      if (remaining > 0) {
+        setCountdown(remaining);
+      } else {
+        clearCountdownTimer();
+        setCountdown(null);
+        void executeRecordingSequence();
+      }
+    }, 1000);
+  }, [cameraReady, clearCountdownTimer, executeRecordingSequence]);
+
+  const handleRetry = useCallback(() => {
+    clearCountdownTimer();
+    sequenceLockRef.current = false;
+    setFlashColor(null);
+    setCountdown(null);
+    setErrorMessage(null);
+    setCameraReady(false);
+    setStage('ready');
+  }, [clearCountdownTimer]);
+
+  const handleCancel = useCallback(() => {
+    clearCountdownTimer();
+    sequenceLockRef.current = false;
+    setFlashColor(null);
+    setCountdown(null);
+    onCancel?.();
+  }, [clearCountdownTimer, onCancel]);
+
+  // ---------------------------------------------------------------- Carregando permissão
+  if (!cameraPermission) {
     return (
-      <View style={styles.center}>
-        <ActivityIndicator size="large" color="#38BDF8" />
+      <View style={[styles.centeredScreen, { backgroundColor: palette.background }]}>
+        <ActivityIndicator size="large" color={palette.primary} />
       </View>
     );
   }
 
-  if (!permissionsGranted) {
+  // ---------------------------------------------------------------- Permissão de câmera negada
+  if (!cameraPermission.granted) {
     return (
-      <SafeAreaView style={styles.center}>
-        <Text style={styles.title}>Precisamos da sua câmera</Text>
-        <Text style={styles.text}>
-          A câmera grava um vídeo de 3 segundos para confirmar que é você mesmo. O vídeo não fica salvo no
-          celular.
-        </Text>
-        <TouchableOpacity
-          style={styles.primaryButton}
-          onPress={() => {
-            requestCameraPermission();
-            requestMicPermission();
-          }}
-        >
-          <Text style={styles.primaryButtonText}>📷 Permitir câmera</Text>
-        </TouchableOpacity>
-      </SafeAreaView>
+      <View
+        style={[
+          styles.container,
+          {
+            backgroundColor: palette.background,
+            paddingTop: insets.top,
+            paddingBottom: insets.bottom,
+          },
+        ]}
+      >
+        {onCancel ? (
+          <OnboardingHeader onBack={handleCancel} backLabel="Voltar" />
+        ) : (
+          <View style={styles.topSpacer} />
+        )}
+        <View style={styles.permissionContent}>
+          <View
+            style={[
+              styles.permissionIconCircle,
+              { backgroundColor: palette.primarySoft, borderColor: palette.border },
+            ]}
+          >
+            <CameraIcon size={34} color={palette.primaryText} />
+          </View>
+          <Text style={[styles.title, { color: palette.textPrimary, fontSize: fs(24) }]}>
+            Precisamos da sua câmera
+          </Text>
+          <Text style={[styles.subtitle, { color: palette.textSecondary, fontSize: fs(16) }]}>
+            A câmera frontal grava um vídeo curto de 3 segundos apenas para confirmar que é você
+            mesmo. O vídeo não fica salvo no celular nem aparece no seu perfil.
+          </Text>
+          <View style={styles.actionsFullWidth}>
+            <AccessibleButton
+              label="Permitir câmera"
+              variant="primary"
+              onPress={() => {
+                void requestCameraPermission();
+              }}
+              iconLeft={<CameraIcon size={20} color={palette.textOnPrimary} />}
+            />
+            {onCancel && (
+              <AccessibleButton label="Voltar" variant="outline" onPress={handleCancel} />
+            )}
+          </View>
+        </View>
+      </View>
     );
   }
 
-  // ---------------------------------------------------------------- Início
-  if (stage === 'START') {
+  // ---------------------------------------------------------------- Processamento limpo
+  if (stage === 'processing') {
     return (
-      <SafeAreaView style={styles.screen}>
-        <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
-          <Text style={styles.title}>Selo de Verificado 50+</Text>
-          <Text style={styles.text}>
-            Vamos confirmar que o perfil é seu. A tela vai piscar algumas cores enquanto a câmera grava o seu
-            rosto por poucos segundos.
-          </Text>
+      <View style={styles.processingScreen}>
+        <StatusBar style="light" />
+        <ActivityIndicator size="large" color="#10B981" />
+        <Text style={[styles.processingTitle, { fontSize: fs(22) }]}>
+          {isAlreadyEnrolled ? 'Reconhecendo seu rosto...' : 'Cadastrando sua biometria...'}
+        </Text>
+        <Text style={[styles.processingSubtitle, { fontSize: fs(15) }]}>
+          Validando prova de vida com segurança. Aguarde alguns instantes.
+        </Text>
+      </View>
+    );
+  }
 
-          <View style={styles.modeRow}>
-            <TouchableOpacity
-              style={[styles.modeButton, mode === 'REGISTER' && styles.modeButtonActive]}
-              onPress={() => setMode('REGISTER')}
+  // ---------------------------------------------------------------- Erro amigável
+  if (stage === 'error') {
+    return (
+      <View
+        style={[
+          styles.container,
+          {
+            backgroundColor: palette.background,
+            paddingTop: insets.top,
+            paddingBottom: insets.bottom,
+          },
+        ]}
+      >
+        {onCancel ? (
+          <OnboardingHeader onBack={handleCancel} backLabel="Voltar" />
+        ) : (
+          <View style={styles.topSpacer} />
+        )}
+        <View style={styles.errorContent}>
+          <View
+            style={[
+              styles.errorCard,
+              { backgroundColor: palette.surface, borderColor: palette.border },
+            ]}
+          >
+            <View
+              style={[
+                styles.errorIconCircle,
+                { backgroundColor: palette.primarySoft, borderColor: palette.primary },
+              ]}
             >
-              <Text style={styles.modeButtonText}>📝 Cadastrar meu rosto</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={[styles.modeButton, mode === 'VERIFY' && styles.modeButtonActive]}
-              onPress={() => setMode('VERIFY')}
-            >
-              <Text style={styles.modeButtonText}>✅ Verificar identidade</Text>
-            </TouchableOpacity>
+              <ShieldCheckIcon size={32} color={palette.primaryText} />
+            </View>
+            <Text style={[styles.title, { color: palette.textPrimary, fontSize: fs(23) }]}>
+              Não foi possível confirmar agora
+            </Text>
+            <Text style={[styles.subtitle, { color: palette.textSecondary, fontSize: fs(16) }]}>
+              {errorMessage ||
+                'Fique de frente para a câmera em um ambiente iluminado e tente novamente.'}
+            </Text>
+            <Text style={[styles.errorHint, { color: palette.textMuted, fontSize: fs(14) }]}>
+              Dica: aumente o brilho da tela e mantenha o rosto centralizado durante as cores.
+            </Text>
           </View>
 
-          {!session?.userId && (
-            <>
-              <Text style={styles.label}>Identificador do usuário</Text>
-              <TextInput
-                style={styles.input}
-                value={userId}
-                onChangeText={setUserId}
-                placeholder="Ex.: id do perfil no BeyondTime"
-                placeholderTextColor="#64748B"
-                autoCapitalize="none"
-              />
-            </>
-          )}
-
-          {mode === 'REGISTER' && !defaultFirstName && (
-            <>
-              <Text style={styles.label}>Primeiro nome</Text>
-              <TextInput
-                style={styles.input}
-                value={firstName}
-                onChangeText={setFirstName}
-                placeholder="Ex.: Maria"
-                placeholderTextColor="#64748B"
-              />
-            </>
-          )}
-
-          <TouchableOpacity
-            style={[styles.primaryButton, !canStart && styles.buttonDisabled]}
-            disabled={!canStart}
-            onPress={() => setStage('CAMERA')}
-          >
-            <Text style={styles.primaryButtonText}>▶️ Começar</Text>
-          </TouchableOpacity>
-
-          {onCancel && (
-            <TouchableOpacity style={styles.secondaryButton} onPress={onCancel}>
-              <Text style={styles.secondaryButtonText}>← Voltar</Text>
-            </TouchableOpacity>
-          )}
-
-          <TouchableOpacity style={styles.secondaryButton} onPress={() => setShowSettings((v) => !v)}>
-            <Text style={styles.secondaryButtonText}>⚙️ Configurar servidor</Text>
-          </TouchableOpacity>
-
-          {showSettings && (
-            <View style={styles.card}>
-              <Text style={styles.label}>Endereço do serviço de reconhecimento facial</Text>
-              <TextInput
-                style={styles.input}
-                value={serverUrl}
-                onChangeText={setServerUrl}
-                autoCapitalize="none"
-                autoCorrect={false}
-                placeholder="http://192.168.0.10:8000"
-                placeholderTextColor="#64748B"
-              />
-              <TouchableOpacity style={styles.secondaryButton} onPress={testConnection}>
-                <Text style={styles.secondaryButtonText}>🔌 Testar conexão</Text>
-              </TouchableOpacity>
-              {!!statusMessage && <Text style={styles.text}>{statusMessage}</Text>}
-            </View>
-          )}
-        </ScrollView>
-      </SafeAreaView>
+          <View style={styles.actionsFullWidth}>
+            <AccessibleButton
+              label="Tentar novamente"
+              variant="primary"
+              onPress={handleRetry}
+              iconLeft={<RefreshIcon size={20} color={palette.textOnPrimary} />}
+            />
+            {onCancel && (
+              <AccessibleButton label="Voltar" variant="outline" onPress={handleCancel} />
+            )}
+          </View>
+        </View>
+      </View>
     );
   }
 
-  // ---------------------------------------------------------------- Resultado
-  if (stage === 'RESULT') {
-    const approved = !errorMessage && (mode === 'REGISTER' ? !!result?.success : !!result?.verified);
-    const reason = errorMessage || result?.reason || result?.error || result?.status;
+  // ---------------------------------------------------------------- Câmera / Contagem 3s / Flashes
+  // Mantém a mesma instância de <CameraView> montada entre ready -> countdown -> recording
+  // para evitar reinicialização da câmera e falhas de recordAsync no Android.
+  const isCleanFullscreen = stage === 'countdown' || stage === 'recording';
+  const isColorFlash = stage === 'recording' && flashColor !== null && flashColor !== '#000000';
+  const activeBg = isCleanFullscreen ? flashColor || '#050811' : palette.background;
 
-    return (
-      <SafeAreaView style={styles.screen}>
-        <ScrollView contentContainerStyle={styles.scroll}>
-          <Text style={[styles.title, { color: approved ? '#10B981' : '#F87171' }]}>
-            {approved
-              ? mode === 'REGISTER'
-                ? '✅ Rosto cadastrado!'
-                : '✅ Identidade confirmada!'
-              : '❌ Não foi possível confirmar'}
-          </Text>
+  // Proporções equivalentes ao MobileFacialHandoffPage.tsx (oval menor nos flashes para maximizar luz)
+  const ovalWidth = isColorFlash
+    ? Math.min(windowWidth * 0.52, 200)
+    : isCleanFullscreen
+      ? Math.min(windowWidth * 0.72, 290)
+      : Math.min(windowWidth * 0.68, 270);
+  const ovalHeight = isColorFlash
+    ? Math.min(windowHeight * 0.34, 250)
+    : isCleanFullscreen
+      ? Math.min(windowHeight * 0.48, 370)
+      : Math.min(windowHeight * 0.42, 330);
 
-          {!!reason && <Text style={styles.text}>{reason}</Text>}
-
-          {result && !errorMessage && (
-            <View style={styles.card}>
-              <Text style={styles.detail}>Prova de vida: {result.is_live ? 'aprovada' : 'reprovada'}</Text>
-              {typeof result.distance === 'number' && (
-                <Text style={styles.detail}>
-                  Distância facial: {result.distance} (limite {result.threshold})
-                </Text>
-              )}
-              {mode === 'VERIFY' && (
-                <Text style={styles.detail}>
-                  Token biométrico: {result.jwt_token ? 'emitido ✅' : 'não emitido'}
-                </Text>
-              )}
-            </View>
-          )}
-
-          <TouchableOpacity style={styles.primaryButton} onPress={() => setStage('CAMERA')}>
-            <Text style={styles.primaryButtonText}>🔄 Tentar de novo</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.secondaryButton} onPress={goBack}>
-            <Text style={styles.secondaryButtonText}>⬅️ Voltar ao início</Text>
-          </TouchableOpacity>
-        </ScrollView>
-      </SafeAreaView>
-    );
-  }
-
-  // ---------------------------------------------------------------- Câmera / gravação / processamento
-  const busy = stage === 'RECORDING' || stage === 'PROCESSING';
+  const ovalBorderColor =
+    stage === 'countdown'
+      ? '#10B981'
+      : isColorFlash
+        ? activeBg
+        : stage === 'recording'
+          ? '#FFFFFF'
+          : palette.primary;
 
   return (
-    <SafeAreaView style={[styles.screen, flashColor ? { backgroundColor: flashColor } : null]}>
-      <View style={styles.header}>
-        <TouchableOpacity
-          style={[styles.backButton, busy && styles.buttonDisabled]}
-          disabled={busy}
-          onPress={goBack}
-        >
-          <Text style={styles.secondaryButtonText}>⬅️ Voltar</Text>
-        </TouchableOpacity>
-      </View>
+    <View
+      style={[
+        styles.container,
+        {
+          backgroundColor: activeBg,
+          paddingTop: isCleanFullscreen ? 0 : insets.top,
+          paddingBottom: isCleanFullscreen ? 0 : insets.bottom,
+        },
+        isCleanFullscreen && styles.fullscreenCenter,
+      ]}
+    >
+      <StatusBar
+        hidden={isCleanFullscreen}
+        style={isCleanFullscreen ? 'light' : isDark ? 'light' : 'dark'}
+      />
 
-      <Text style={styles.cameraTitle}>
-        {stage === 'CAMERA' ? 'Coloque o rosto dentro do círculo' : statusMessage}
-      </Text>
-
-      <View style={styles.ovalMask}>
-        <CameraView
-          ref={cameraRef}
-          style={StyleSheet.absoluteFill}
-          facing="front"
-          mode="video"
-          mute
-          videoQuality="480p"
-          onCameraReady={() => setCameraReady(true)}
-        />
-      </View>
-
-      {stage === 'PROCESSING' && <ActivityIndicator size="large" color="#38BDF8" style={{ marginTop: 24 }} />}
-
-      {stage === 'CAMERA' && (
-        <TouchableOpacity
-          style={[styles.primaryButton, !cameraReady && styles.buttonDisabled]}
-          disabled={!cameraReady}
-          onPress={runLiveness}
-        >
-          <Text style={styles.primaryButtonText}>
-            {cameraReady ? '📸 Estou pronto' : 'Abrindo a câmera...'}
-          </Text>
-        </TouchableOpacity>
+      {!isCleanFullscreen && onCancel && (
+        <OnboardingHeader onBack={handleCancel} backLabel="Voltar" />
       )}
-    </SafeAreaView>
+
+      <View style={isCleanFullscreen ? styles.fullscreenOvalWrap : styles.readyBody}>
+        {!isCleanFullscreen && (
+          <View style={styles.readyHeader}>
+            <Text style={[styles.title, { color: palette.textPrimary, fontSize: fs(24) }]}>
+              {isAlreadyEnrolled ? 'Confirme seu rosto' : 'Verificação Facial'}
+            </Text>
+            <Text style={[styles.subtitle, { color: palette.textSecondary, fontSize: fs(15) }]}>
+              Posicione seu rosto dentro do oval e toque em{' '}
+              <Text style={{ fontWeight: '700', color: palette.textPrimary }}>Começar</Text>.
+            </Text>
+          </View>
+        )}
+
+        <Pressable
+          disabled={isCleanFullscreen || !cameraReady}
+          onPress={startCountdownAndCapture}
+          accessibilityRole="button"
+          accessibilityLabel="Moldura da câmera frontal. Toque para iniciar a verificação facial."
+          style={[
+            styles.ovalMask,
+            {
+              width: ovalWidth,
+              height: ovalHeight,
+              borderRadius: Math.round(ovalWidth / 2),
+              borderColor: ovalBorderColor,
+            },
+          ]}
+        >
+          <CameraView
+            ref={cameraRef}
+            style={StyleSheet.absoluteFill}
+            facing="front"
+            mode="video"
+            mute
+            mirror
+            videoQuality="480p"
+            onCameraReady={() => setCameraReady(true)}
+          />
+
+          {/* Emissão extra de cor pura sobre o oval durante o flash para maximizar reflexo ΔRGB */}
+          {isColorFlash && (
+            <View
+              pointerEvents="none"
+              style={[
+                StyleSheet.absoluteFill,
+                { backgroundColor: activeBg, opacity: 0.38 },
+              ]}
+            />
+          )}
+
+          {/* Contagem regressiva limpa de 3 segundos (3, 2, 1) */}
+          {stage === 'countdown' && countdown !== null && (
+            <View pointerEvents="none" style={styles.countdownOverlay}>
+              <Text style={styles.countdownDigit} accessibilityLiveRegion="assertive">
+                {countdown}
+              </Text>
+            </View>
+          )}
+        </Pressable>
+
+        {!isCleanFullscreen && (
+          <View style={styles.readyFooter}>
+            <Text style={[styles.readyTip, { color: palette.textMuted, fontSize: fs(14) }]}>
+              A contagem regressiva de 3 segundos iniciará e a tela piscará cores suaves. Mantenha o
+              rosto parado olhando para a câmera.
+            </Text>
+            <AccessibleButton
+              label={cameraReady ? 'Começar' : 'Abrindo a câmera...'}
+              variant="primary"
+              disabled={!cameraReady}
+              onPress={startCountdownAndCapture}
+              iconLeft={<CameraIcon size={20} color={palette.textOnPrimary} />}
+            />
+          </View>
+        )}
+      </View>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: '#0F172A' },
-  center: {
+  container: {
     flex: 1,
-    backgroundColor: '#0F172A',
+  },
+  topSpacer: {
+    height: 24,
+  },
+  centeredScreen: {
+    flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
     padding: 24,
   },
-  scroll: { padding: 24, paddingBottom: 48 },
-  header: { paddingHorizontal: 16, paddingTop: 12 },
-  title: { color: '#F8FAFC', fontSize: 26, fontWeight: 'bold', marginBottom: 12, textAlign: 'center' },
-  cameraTitle: {
-    color: '#F8FAFC',
-    fontSize: 22,
-    fontWeight: 'bold',
-    textAlign: 'center',
-    marginVertical: 16,
-    paddingHorizontal: 16,
-    textShadowColor: '#000',
-    textShadowRadius: 6,
-  },
-  text: { color: '#CBD5E1', fontSize: 18, lineHeight: 26, marginBottom: 16, textAlign: 'center' },
-  detail: { color: '#CBD5E1', fontSize: 16, marginBottom: 6 },
-  label: { color: '#F8FAFC', fontSize: 18, fontWeight: '600', marginTop: 12, marginBottom: 6 },
-  input: {
-    minHeight: 52,
-    borderWidth: 1.5,
-    borderColor: '#334155',
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    color: '#F8FAFC',
-    fontSize: 18,
-    backgroundColor: '#1E293B',
-  },
-  modeRow: { flexDirection: 'row', gap: 10, marginVertical: 8 },
-  modeButton: {
+  permissionContent: {
     flex: 1,
-    minHeight: 56,
-    borderRadius: 12,
-    borderWidth: 2,
-    borderColor: '#334155',
     alignItems: 'center',
     justifyContent: 'center',
-    padding: 8,
+    paddingHorizontal: 24,
+    gap: 16,
   },
-  modeButtonActive: { borderColor: '#38BDF8', backgroundColor: '#0C4A6E' },
-  modeButtonText: { color: '#F8FAFC', fontSize: 16, fontWeight: '600', textAlign: 'center' },
-  primaryButton: {
-    minHeight: 56,
-    backgroundColor: '#0284C7',
-    borderRadius: 14,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: 24,
-    marginHorizontal: 16,
-    paddingHorizontal: 20,
-  },
-  primaryButtonText: { color: '#FFFFFF', fontSize: 20, fontWeight: 'bold' },
-  secondaryButton: {
-    minHeight: 48,
-    borderRadius: 12,
+  permissionIconCircle: {
+    width: 76,
+    height: 76,
+    borderRadius: 38,
     borderWidth: 1.5,
-    borderColor: '#475569',
     alignItems: 'center',
     justifyContent: 'center',
-    marginTop: 14,
-    paddingHorizontal: 16,
   },
-  secondaryButtonText: { color: '#E2E8F0', fontSize: 18, fontWeight: '600' },
-  backButton: {
-    minHeight: 48,
-    minWidth: 120,
-    borderRadius: 12,
+  processingScreen: {
+    flex: 1,
+    backgroundColor: '#0B0F19',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 28,
+    gap: 16,
+  },
+  processingTitle: {
+    color: '#FFFFFF',
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  processingSubtitle: {
+    color: '#CBD5E1',
+    textAlign: 'center',
+    lineHeight: 22,
+  },
+  errorContent: {
+    flex: 1,
+    justifyContent: 'center',
+    paddingHorizontal: 24,
+    gap: 20,
+  },
+  errorCard: {
+    borderRadius: 22,
     borderWidth: 1.5,
-    borderColor: '#475569',
-    backgroundColor: 'rgba(15,23,42,0.85)',
+    padding: 22,
+    alignItems: 'center',
+    gap: 12,
+  },
+  errorIconCircle: {
+    width: 68,
+    height: 68,
+    borderRadius: 34,
+    borderWidth: 1.5,
     alignItems: 'center',
     justifyContent: 'center',
-    alignSelf: 'flex-start',
   },
-  buttonDisabled: { opacity: 0.45 },
-  card: {
-    backgroundColor: '#1E293B',
-    borderRadius: 16,
-    padding: 16,
-    marginTop: 16,
+  errorHint: {
+    textAlign: 'center',
+    lineHeight: 20,
+    marginTop: 4,
+  },
+  fullscreenCenter: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  fullscreenOvalWrap: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  readyBody: {
+    flex: 1,
+    paddingHorizontal: 24,
+    paddingTop: 4,
+    paddingBottom: 24,
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 14,
+  },
+  readyHeader: {
+    width: '100%',
+    alignItems: 'center',
+    gap: 6,
+  },
+  title: {
+    fontWeight: '700',
+    textAlign: 'center',
+    lineHeight: 32,
+  },
+  subtitle: {
+    textAlign: 'center',
+    lineHeight: 22,
   },
   ovalMask: {
-    alignSelf: 'center',
-    width: 280,
-    height: 360,
-    borderRadius: 180,
     overflow: 'hidden',
     borderWidth: 4,
-    borderColor: '#38BDF8',
-    backgroundColor: '#000',
+    backgroundColor: '#000000',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  countdownOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(0, 0, 0, 0.24)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  countdownDigit: {
+    color: '#FFFFFF',
+    fontSize: 80,
+    fontWeight: '800',
+    textShadowColor: 'rgba(0, 0, 0, 0.75)',
+    textShadowOffset: { width: 0, height: 4 },
+    textShadowRadius: 14,
+  },
+  readyFooter: {
+    width: '100%',
+    gap: 14,
+  },
+  readyTip: {
+    textAlign: 'center',
+    lineHeight: 20,
+  },
+  actionsFullWidth: {
+    width: '100%',
+    gap: 12,
+    marginTop: 6,
   },
 });
