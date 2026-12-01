@@ -13,14 +13,19 @@ import br.com.beyondtime.telemetry.dto.SusFocusGroupSummaryResponse;
 import br.com.beyondtime.telemetry.repository.SusEvaluationRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.OffsetDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
@@ -29,15 +34,26 @@ public class SusEvaluationService {
 
     private static final Logger log = LoggerFactory.getLogger(SusEvaluationService.class);
     public static final String DEFAULT_COHORT = "GRUPO_FOCAL_50PLUS_SE";
+    public static final long DEFAULT_COOLDOWN_HOURS = 24L;
 
     private final SusEvaluationRepository susEvaluationRepository;
     private final UserRepository userRepository;
+    private final long submissionCooldownHours;
 
     public SusEvaluationService(
             SusEvaluationRepository susEvaluationRepository,
             UserRepository userRepository) {
+        this(susEvaluationRepository, userRepository, DEFAULT_COOLDOWN_HOURS);
+    }
+
+    @Autowired
+    public SusEvaluationService(
+            SusEvaluationRepository susEvaluationRepository,
+            UserRepository userRepository,
+            @Value("${beyondtime.telemetry.sus.cooldown-hours:24}") long submissionCooldownHours) {
         this.susEvaluationRepository = susEvaluationRepository;
         this.userRepository = userRepository;
+        this.submissionCooldownHours = Math.max(0L, submissionCooldownHours);
     }
 
     @Transactional
@@ -55,6 +71,32 @@ public class SusEvaluationService {
 
         SusPlatform platform = request.platform() != null ? request.platform() : SusPlatform.WEB;
         String cohort = sanitizeCohort(request.focusGroupCohort());
+
+        // Proteção contra duplicidade por turma (1 avaliação por usuário por turma do Grupo Focal)
+        if (susEvaluationRepository.existsByUserIdAndFocusGroupCohortIgnoreCase(user.getId(), cohort)) {
+            throw new BusinessException(
+                    "SUS_COHORT_ALREADY_EVALUATED",
+                    "Você já registrou sua avaliação SUS para esta turma do Grupo Focal. Obrigado pela participação!",
+                    HttpStatus.CONFLICT
+            );
+        }
+
+        // Proteção contra múltiplos envios consecutivos (cooldown anti-spam por usuário)
+        if (submissionCooldownHours > 0) {
+            susEvaluationRepository.findTopByUserIdOrderByCreatedAtDesc(user.getId())
+                    .ifPresent(lastEvaluation -> {
+                        OffsetDateTime nextAllowedAt = lastEvaluation.getCreatedAt().plusHours(submissionCooldownHours);
+                        if (nextAllowedAt.isAfter(OffsetDateTime.now())) {
+                            throw new BusinessException(
+                                    "SUS_SUBMISSION_COOLDOWN",
+                                    "Você já enviou uma avaliação recentemente. Aguarde " + submissionCooldownHours
+                                            + " horas antes de registrar uma nova avaliação.",
+                                    HttpStatus.TOO_MANY_REQUESTS
+                            );
+                        }
+                    });
+        }
+
         String sanitizedComments = XssSanitizer.sanitizeMultiLine(request.comments());
         if (sanitizedComments != null && sanitizedComments.isBlank()) {
             sanitizedComments = null;
@@ -85,7 +127,16 @@ public class SusEvaluationService {
                 sanitizedComments
         );
 
-        SusEvaluation saved = susEvaluationRepository.saveAndFlush(evaluation);
+        SusEvaluation saved;
+        try {
+            saved = susEvaluationRepository.saveAndFlush(evaluation);
+        } catch (DataIntegrityViolationException ex) {
+            throw new BusinessException(
+                    "SUS_COHORT_ALREADY_EVALUATED",
+                    "Você já registrou sua avaliação SUS para esta turma do Grupo Focal. Obrigado pela participação!",
+                    HttpStatus.CONFLICT
+            );
+        }
         log.info("[BeyondTime RF-14 SUS] Avaliação id={} userId={} platform={} cohort={} score={} grade={}.",
                 saved.getId(), user.getId(), platform, cohort, susScore, grade);
 
@@ -214,7 +265,7 @@ public class SusEvaluationService {
         if (rawCohort == null || rawCohort.isBlank()) {
             return DEFAULT_COHORT;
         }
-        String sanitized = XssSanitizer.sanitizeSingleLine(rawCohort);
+        String sanitized = XssSanitizer.sanitizeSingleLine(rawCohort).trim().toUpperCase(Locale.ROOT);
         return sanitized.isBlank() ? DEFAULT_COHORT : sanitized;
     }
 }

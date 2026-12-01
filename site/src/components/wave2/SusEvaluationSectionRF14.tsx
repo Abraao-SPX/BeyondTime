@@ -236,7 +236,7 @@ export function SusEvaluationSectionRF14({
           q10: numericAnswers[9],
           susScore: preview.score,
           usabilityGrade: preview.grade,
-          meetsTargetAbove85: preview.score > 85,
+          meetsTargetAbove85: preview.score >= 85,
           comments: comments.trim() || null,
           createdAt: new Date().toISOString(),
         };
@@ -321,7 +321,7 @@ export function SusEvaluationSectionRF14({
             </span>
             <span className="sus-card__metric-label">
               Grupo Focal ({summary.totalResponses}{' '}
-              {summary.totalResponses === 1 ? 'avaliação' : 'avaliações'}) • Meta &gt; 85:{' '}
+              {summary.totalResponses === 1 ? 'avaliação' : 'avaliações'}) • Meta &ge; 85:{' '}
               {summary.meetsTargetAbove85 ? 'Atingida' : 'Em acompanhamento'}
             </span>
           </div>
@@ -402,7 +402,7 @@ export function SusEvaluationSectionRF14({
                   </span>
                   <span className="sus-result__target">
                     {submittedResult.meetsTargetAbove85
-                      ? 'Meta do Grupo Focal 50+ (> 85) atingida!'
+                      ? 'Meta do Grupo Focal 50+ (≥ 85) atingida!'
                       : 'Obrigado! Usaremos seu retorno para melhorar a experiência 50+.'}
                   </span>
                 </div>

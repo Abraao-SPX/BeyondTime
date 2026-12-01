@@ -214,6 +214,59 @@ class SusEvaluationControllerIntegrationTest {
         assertThat(susEvaluationRepository.findByUserIdOrderByCreatedAtDesc(user.userId())).isEmpty();
     }
 
+    @Test
+    void shouldBlockDuplicateCohortSubmissionAndRapidConsecutiveSubmissions() throws Exception {
+        AuthResponse user = registerUser("sus.antispam@beyondtime.com.br", "79995010005", "SenhaSus2026!", 61);
+
+        SubmitSusEvaluationRequest firstEval = new SubmitSusEvaluationRequest(
+                SusPlatform.WEB,
+                "grupo_focal_aracaju_t2",
+                5, 2, 5, 2, 4, 2, 5, 2, 4, 1,
+                "Primeira avaliação válida (score exato 85.00)."
+        );
+
+        // 1º envio: aceito com score 85.00 (>= 85.00 atinge a meta)
+        mockMvc.perform(post("/api/v1/telemetry/sus")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + user.accessToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(firstEval)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.focusGroupCohort", is("GRUPO_FOCAL_ARACAJU_T2")))
+                .andExpect(jsonPath("$.susScore", closeTo(85.0, 0.01)))
+                .andExpect(jsonPath("$.meetsTargetAbove85", is(true)));
+
+        // 2º envio na mesma turma (mesmo mudando caixa): bloqueado com 409 Conflict
+        SubmitSusEvaluationRequest duplicateSameCohort = new SubmitSusEvaluationRequest(
+                SusPlatform.WEB,
+                "GRUPO_FOCAL_ARACAJU_T2",
+                5, 1, 5, 1, 5, 1, 5, 1, 5, 1,
+                "Tentativa duplicada na mesma turma."
+        );
+        mockMvc.perform(post("/api/v1/telemetry/sus")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + user.accessToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(duplicateSameCohort)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code", is("SUS_COHORT_ALREADY_EVALUATED")));
+
+        // 3º envio seguido tentando burlar trocando a turma: bloqueado pelo cooldown com 429 Too Many Requests
+        SubmitSusEvaluationRequest rapidDifferentCohort = new SubmitSusEvaluationRequest(
+                SusPlatform.WEB,
+                "GRUPO_FOCAL_OUTRA_TURMA",
+                5, 1, 5, 1, 5, 1, 5, 1, 5, 1,
+                "Tentativa seguida mudando turma."
+        );
+        mockMvc.perform(post("/api/v1/telemetry/sus")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + user.accessToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(rapidDifferentCohort)))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(jsonPath("$.code", is("SUS_SUBMISSION_COOLDOWN")));
+
+        // Garante que apenas 1 avaliação foi persistida para o usuário
+        assertThat(susEvaluationRepository.findByUserIdOrderByCreatedAtDesc(user.userId())).hasSize(1);
+    }
+
     private AuthResponse registerUser(String email, String phone, String password, int ageYears) throws Exception {
         RegisterRequest req = new RegisterRequest(
                 email,

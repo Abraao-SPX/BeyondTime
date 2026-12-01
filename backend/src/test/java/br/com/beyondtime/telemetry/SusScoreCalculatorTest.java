@@ -36,14 +36,20 @@ class SusScoreCalculatorTest {
     }
 
     @Test
-    void shouldEnforceStrictAbove85TargetForFocusGroup() {
-        // 34 * 2.5 = 85.00 (no limite, ainda não > 85)
+    void shouldEnforceInclusive85TargetForFocusGroup() {
+        // 33 * 2.5 = 82.50 (< 85.00 — abaixo da meta)
+        BigDecimal score825 = SusScoreCalculator.calculate(5, 2, 5, 2, 4, 2, 4, 2, 4, 1);
+        assertThat(score825).isEqualByComparingTo("82.50");
+        assertThat(SusScoreCalculator.meetsFocusGroupTarget(score825)).isFalse();
+        assertThat(SusScoreCalculator.classify(score825)).isEqualTo(SusUsabilityGrade.BOM);
+
+        // 34 * 2.5 = 85.00 (>= 85.00 — meta atingida)
         BigDecimal exact85 = SusScoreCalculator.calculate(5, 2, 5, 2, 4, 2, 5, 2, 4, 1);
         assertThat(exact85).isEqualByComparingTo("85.00");
-        assertThat(SusScoreCalculator.meetsFocusGroupTarget(exact85)).isFalse();
+        assertThat(SusScoreCalculator.meetsFocusGroupTarget(exact85)).isTrue();
         assertThat(SusScoreCalculator.classify(exact85)).isEqualTo(SusUsabilityGrade.EXCELENTE);
 
-        // 35 * 2.5 = 87.50 (> 85 — meta atingida)
+        // 35 * 2.5 = 87.50 (>= 85.00 — meta atingida)
         BigDecimal score875 = SusScoreCalculator.calculate(5, 2, 5, 2, 5, 2, 5, 2, 4, 1);
         assertThat(score875).isEqualByComparingTo("87.50");
         assertThat(SusScoreCalculator.meetsFocusGroupTarget(score875)).isTrue();

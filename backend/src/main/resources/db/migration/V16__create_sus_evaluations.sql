@@ -19,7 +19,8 @@ CREATE TABLE IF NOT EXISTS sus_evaluations (
     usability_grade VARCHAR(20) NOT NULL
         CHECK (usability_grade IN ('EXCELENTE', 'BOM', 'REGULAR', 'CRITICO')),
     comments TEXT,
-    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uq_sus_evaluations_user_cohort UNIQUE (user_id, focus_group_cohort)
 );
 
 CREATE INDEX IF NOT EXISTS idx_sus_evaluations_user_created

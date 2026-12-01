@@ -224,7 +224,7 @@ export function SusEvaluationModal({
                   </Text>
                   <Text style={[styles.scoreMeta, { color: palette.textSecondary, fontSize: fs(14) }]}>
                     {result.meetsTargetAbove85
-                      ? 'Meta do Grupo Focal 50+ (> 85) atingida!'
+                      ? 'Meta do Grupo Focal 50+ (≥ 85) atingida!'
                       : 'Sua resposta foi salva e ajudará a melhorar o aplicativo.'}
                   </Text>
                 </View>

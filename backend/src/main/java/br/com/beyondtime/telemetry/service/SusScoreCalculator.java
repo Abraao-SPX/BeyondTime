@@ -60,10 +60,10 @@ public final class SusScoreCalculator {
     }
 
     /**
-     * Meta do Grupo Focal 50+ definida na Issue #15 (RF-14): Score SUS > 85.
+     * Meta do Grupo Focal 50+ definida na Issue #15 (RF-14): Score SUS >= 85.00.
      */
     public static boolean meetsFocusGroupTarget(BigDecimal susScore) {
-        return susScore != null && susScore.compareTo(FOCUS_GROUP_TARGET_SCORE) > 0;
+        return susScore != null && susScore.compareTo(FOCUS_GROUP_TARGET_SCORE) >= 0;
     }
 
     private static void validateAnswer(String questionName, int value) {
