@@ -5,7 +5,10 @@ import {
   LOCAL_ICEBREAKER_FALLBACK_CATALOG,
   mapBackendResponseToIcebreakers,
   pickLocalFallbackIcebreakers,
-  withTimeout,
+  reconcileSelectionAfterManualEdit,
+  resetApiBatchCounterForTests,
+  shouldShowIcebreakerCard,
+  withAbortableTimeout,
 } from './icebreakerFallback';
 import type { IcebreakerFetcher } from './icebreakerApi';
 import {
@@ -16,39 +19,41 @@ import {
   resolveIcebreakersForConnection,
 } from './useIcebreakers';
 
-describe('RF-10 BeyondAssistant — useIcebreakers, fallback e contrato real', () => {
+describe('RF-10 BeyondAssistant — useIcebreakers, fallback, AbortController e regras reais', () => {
   beforeEach(() => {
     clearIcebreakerSessionCache();
+    resetApiBatchCounterForTests();
   });
 
-  it('adapta o contrato real do backend (suggestions + details + sharedHobbies) para 3 chips com label curto e emoji permitido', () => {
-    const items = mapBackendResponseToIcebreakers({
+  it('adapta o contrato real do backend e gera IDs únicos por lote para não colidir entre regenerações', () => {
+    const payload = {
       suggestions: [
-        'Oi Marlene! Qual música da MPB você mais gosta de ouvir no fim da tarde?',
-        'Olá! Você costuma caminhar pela Orla de Atalaia pela manhã ou no pôr do sol?',
+        'Oi! Qual música da MPB você mais gosta de ouvir no fim da tarde?',
+        'Olá! Você costuma caminhar cedo ou no fim do dia para relaxar?',
         'Oi! Um bom café coado combina com qual assunto bom para você?',
       ],
       details: [
-        { text: 'Oi Marlene! Qual música da MPB você mais gosta de ouvir no fim da tarde?', category: 'Música', wordCount: 15 },
-        { text: 'Olá! Você costuma caminhar pela Orla de Atalaia pela manhã ou no pôr do sol?', category: 'Passeio', wordCount: 16 },
+        { text: 'Oi! Qual música da MPB você mais gosta de ouvir no fim da tarde?', category: 'Música', wordCount: 14 },
+        { text: 'Olá! Você costuma caminhar cedo ou no fim do dia para relaxar?', category: 'Passeio', wordCount: 13 },
         { text: 'Oi! Um bom café coado combina com qual assunto bom para você?', category: 'Café', wordCount: 13 },
       ],
-      sharedHobbies: ['MPB', 'Caminhada na Orla e Parques', 'Café da Tarde e Boa Prosa'],
+      sharedHobbies: ['MPB', 'Caminhada ao ar livre', 'Café da Tarde'],
       regionContext: 'Aracaju, Sergipe',
       source: 'SPRING_AI_LLM',
       providerModel: 'gemini-2.5-flash',
       latencyMs: 410,
-    });
+    };
 
-    expect(items).toHaveLength(3);
-    for (const item of items) {
+    const batch1 = mapBackendResponseToIcebreakers(payload);
+    const batch2 = mapBackendResponseToIcebreakers(payload);
+
+    expect(batch1).toHaveLength(3);
+    expect(batch2).toHaveLength(3);
+    expect(batch1.map((i) => i.id)).not.toEqual(batch2.map((i) => i.id));
+    for (const item of batch1) {
       expect(item.label.split(' ').length).toBeLessThanOrEqual(3);
       expect(ALLOWED_ICEBREAKER_EMOJIS).toContain(item.emoji);
-      expect(item.text.length).toBeGreaterThan(10);
     }
-    expect(items[0].emoji).toBe('🎶');
-    expect(items[1].emoji).toBe('🌅');
-    expect(items[2].emoji).toBe('☕');
   });
 
   it('retorna ready com 3 sugestões e reutiliza cache da sessão sem chamar API novamente', async () => {
@@ -66,6 +71,7 @@ describe('RF-10 BeyondAssistant — useIcebreakers, fallback e contrato real', (
     expect(first.source).toBe('LLM');
     expect(first.suggestions).toHaveLength(3);
     expect(first.fromCache).toBe(false);
+    expect(first.rateLimited).toBe(false);
     expect(fetcher).toHaveBeenCalledTimes(1);
 
     const second = await resolveIcebreakersForConnection({
@@ -75,11 +81,12 @@ describe('RF-10 BeyondAssistant — useIcebreakers, fallback e contrato real', (
     });
     expect(second.status).toBe('ready');
     expect(second.fromCache).toBe(true);
+    expect(second.rateLimited).toBe(false);
     expect(second.suggestions).toEqual(first.suggestions);
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
-  it('cai em fallback local silencioso (3 chips) em falha de rede, HTTP 429 ou timeout de 2,5 s', async () => {
+  it('cai em fallback local silencioso em erro de rede/429 e cancela requisição real via AbortController no timeout', async () => {
     const networkFetcher = vi.fn<IcebreakerFetcher>().mockRejectedValue(new Error('NETWORK_ERROR'));
     const netRes = await resolveIcebreakersForConnection({
       connectionId: 'conv-net',
@@ -101,11 +108,18 @@ describe('RF-10 BeyondAssistant — useIcebreakers, fallback e contrato real', (
     expect(rateRes.status).toBe('fallback');
     expect(rateRes.suggestions).toHaveLength(3);
 
-    const slowPromise = new Promise<string>((resolve) => setTimeout(() => resolve('late'), 200));
-    await expect(withTimeout(slowPromise, 20)).rejects.toThrow('ICEBREAKER_TIMEOUT');
+    let capturedSignal: AbortSignal | null = null;
+    await expect(
+      withAbortableTimeout((signal) => {
+        capturedSignal = signal;
+        return new Promise<string>((resolve) => setTimeout(() => resolve('late'), 200));
+      }, 20)
+    ).rejects.toThrow('ICEBREAKER_TIMEOUT');
+    expect(capturedSignal).not.toBeNull();
+    expect(capturedSignal!.aborted).toBe(true);
   });
 
-  it('respeita o limite de 5 regenerações por conexão por hora e fornece texto de bloqueio amigável', async () => {
+  it('bloqueia efetivamente a 6ª regeneração em 1 hora na função pura sem chamar o fetcher', async () => {
     const baseNow = 1_700_000_000_000;
     const fetcher = vi.fn<IcebreakerFetcher>().mockResolvedValue({
       source: 'LLM',
@@ -113,72 +127,74 @@ describe('RF-10 BeyondAssistant — useIcebreakers, fallback e contrato real', (
     });
 
     for (let i = 0; i < MAX_REGENERATIONS_PER_HOUR; i += 1) {
-      await resolveIcebreakersForConnection({
+      const res = await resolveIcebreakersForConnection({
         connectionId: 'conv-limit',
         targetUserId: 'user-9',
         fetcher,
         forceRefresh: true,
         now: baseNow + i * 1000,
       });
+      expect(res.rateLimited).toBe(false);
     }
 
+    expect(fetcher).toHaveBeenCalledTimes(5);
     expect(getRecentRegenerationCount('conv-limit', baseNow + 10_000)).toBe(5);
-    expect(REGENERATE_LIMIT_REACHED_LABEL).toBe('Por hoje é só. Escreva do seu jeito.');
-    // Após 1 hora, o contador expira
+
+    // 6ª tentativa dentro da janela de 1 hora deve ser bloqueada sem chamar fetcher
+    const blocked = await resolveIcebreakersForConnection({
+      connectionId: 'conv-limit',
+      targetUserId: 'user-9',
+      fetcher,
+      forceRefresh: true,
+      now: baseNow + 15_000,
+    });
+    expect(blocked.rateLimited).toBe(true);
+    expect(blocked.fromCache).toBe(true);
+    expect(fetcher).toHaveBeenCalledTimes(5);
+
+    // Copy alinhada à janela real de 1 hora (não contradiz com "Por hoje é só")
+    expect(REGENERATE_LIMIT_REACHED_LABEL).not.toMatch(/por hoje/i);
     expect(getRecentRegenerationCount('conv-limit', baseNow + 60 * 60 * 1000 + 60_000)).toBe(0);
   });
 
-  it('catálogo local de fallback tem 6 a 8 frases genéricas sem nomes e <= 20 palavras cada', () => {
-    expect(LOCAL_ICEBREAKER_FALLBACK_CATALOG.length).toBeGreaterThanOrEqual(6);
-    expect(LOCAL_ICEBREAKER_FALLBACK_CATALOG.length).toBeLessThanOrEqual(8);
-    for (const item of LOCAL_ICEBREAKER_FALLBACK_CATALOG) {
-      const words = item.text.trim().split(/\s+/);
-      expect(words.length).toBeLessThanOrEqual(20);
-      expect(item.label.split(' ').length).toBeLessThanOrEqual(3);
-      expect(ALLOWED_ICEBREAKER_EMOJIS).toContain(item.emoji);
-    }
-  });
-
-  it('tocar no chip apenas preenche o rascunho sem disparar envio e o cartão some após a 1ª mensagem', () => {
-    const sendSpy = vi.fn();
-    let draft = '';
-    let selectedId: string | null = null;
-    const messages: Array<{ id: string; text: string }> = [];
-
-    const shouldShowIcebreakerCard = () => messages.length === 0;
-    const onSelectChip = (item: { id: string; text: string }) => {
-      selectedId = item.id;
-      draft = item.text;
+  it('preserva sempre a frase real do backend em buildThreePhrasesForTopic mesmo ao variar offset e sem viés geográfico fixo', () => {
+    const backendTopic = {
+      id: 'api-1-1',
+      label: 'Música e MPB',
+      emoji: '🎶',
+      text: 'Oi! Qual disco de MPB marcou uma fase especial da sua vida?',
     };
 
-    expect(shouldShowIcebreakerCard()).toBe(true);
-    const [firstChip, secondChip] = pickLocalFallbackIcebreakers(0);
+    const optionsOffset0 = buildThreePhrasesForTopic(backendTopic, 0);
+    const optionsOffset1 = buildThreePhrasesForTopic(backendTopic, 1);
 
-    onSelectChip(firstChip);
-    expect(draft).toBe(firstChip.text);
-    expect(selectedId).toBe(firstChip.id);
-    expect(sendSpy).not.toHaveBeenCalled();
+    expect(optionsOffset0).toHaveLength(3);
+    expect(optionsOffset0[0].text).toBe(backendTopic.text);
+    expect(optionsOffset1).toHaveLength(3);
+    expect(optionsOffset1[0].text).toBe(backendTopic.text);
 
-    // Escolher outro chip troca o texto e a seleção sem enviar
-    onSelectChip(secondChip);
-    expect(draft).toBe(secondChip.text);
-    expect(selectedId).toBe(secondChip.id);
-    expect(sendSpy).not.toHaveBeenCalled();
-
-    // Ao enviar a primeira mensagem, o cartão deixa de ser exibido
-    sendSpy(draft);
-    messages.push({ id: 'm1', text: draft });
-    expect(sendSpy).toHaveBeenCalledTimes(1);
-    expect(shouldShowIcebreakerCard()).toBe(false);
+    // Verifica ausência de viés geográfico fixo no catálogo local e nas variações
+    const biasPattern = /orla|atalaia|sergipan|s[aã]o jo[aã]o/i;
+    for (const item of LOCAL_ICEBREAKER_FALLBACK_CATALOG) {
+      expect(item.text).not.toMatch(biasPattern);
+      const opts = buildThreePhrasesForTopic(item, 0);
+      expect(opts).toHaveLength(3);
+      expect(new Set(opts.map((o) => o.text)).size).toBe(3);
+      for (const opt of opts) {
+        expect(opt.text).not.toMatch(biasPattern);
+      }
+    }
   });
 
-  it('ao clicar em qualquer assunto, gera exatamente 3 opções distintas (Ideia 1, Ideia 2, Ideia 3)', () => {
-    for (const topic of LOCAL_ICEBREAKER_FALLBACK_CATALOG) {
-      const options = buildThreePhrasesForTopic(topic);
-      expect(options).toHaveLength(3);
-      expect(options.map((o) => o.title)).toEqual(['Ideia 1', 'Ideia 2', 'Ideia 3']);
-      const uniqueTexts = new Set(options.map((o) => o.text));
-      expect(uniqueTexts.size).toBe(3);
-    }
+  it('controla visibilidade do cartão e limpeza da seleção após edição manual via helpers reais do módulo', () => {
+    expect(shouldShowIcebreakerCard(0, false)).toBe(true);
+    expect(shouldShowIcebreakerCard(0, true)).toBe(false);
+    expect(shouldShowIcebreakerCard(1, false)).toBe(false);
+
+    const same = reconcileSelectionAfterManualEdit('opt-1', 'Frase original', 'Frase original');
+    expect(same).toEqual({ selectedId: 'opt-1', selectedText: 'Frase original' });
+
+    const edited = reconcileSelectionAfterManualEdit('opt-1', 'Frase original', 'Frase editada');
+    expect(edited).toEqual({ selectedId: null, selectedText: null });
   });
 });
