@@ -187,6 +187,33 @@ export function App() {
         setActiveView('login');
         setShowLanding(false);
       },
+      onComplianceRequired: (code, message) => {
+        if (code === 'BIOMETRIC_SESSION_VERIFICATION_REQUIRED') {
+          setAuthSession((prev) => {
+            if (!prev) return prev;
+            const unsynced: AuthSession = { ...prev, biometricSessionVerified: false };
+            saveAuthSession(unsynced, Boolean(unsynced.rememberMe));
+            return unsynced;
+          });
+          setIsMandatoryQrOpen(true);
+        } else if (code === 'BIOMETRIC_ENROLLMENT_REQUIRED') {
+          setAuthSession((prev) => {
+            if (!prev) return prev;
+            const unsynced: AuthSession = { ...prev, biometricSessionVerified: false };
+            saveAuthSession(unsynced, Boolean(unsynced.rememberMe));
+            return unsynced;
+          });
+          setServerProfile((prev) =>
+            prev ? { ...prev, verifiedBadge50plus: false, verificationStatus: 'PENDING' } : prev
+          );
+          setIsMandatoryQrOpen(true);
+        } else if (code === 'PROFILE_INCOMPLETE' || code === 'HOBBIES_REQUIREMENT_NOT_MET') {
+          if (message) {
+            setOrphanNotice(message);
+          }
+          setIsEditingProfile(true);
+        }
+      },
     });
   }, []);
 

@@ -16,6 +16,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  AppState,
+  Linking,
   Pressable,
   StyleSheet,
   Text,
@@ -89,7 +91,7 @@ export default function FaceCaptureScreen({
   const { palette, isDark, fs } = useTheme();
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const insets = useSafeAreaInsets();
-  const [cameraPermission, requestCameraPermission] = useCameraPermissions();
+  const [cameraPermission, requestCameraPermission, getCameraPermissions] = useCameraPermissions();
 
   const cameraRef = useRef<CameraView>(null);
   const isMountedRef = useRef(true);
@@ -123,6 +125,19 @@ export default function FaceCaptureScreen({
       void requestCameraPermission();
     }
   }, [cameraPermission, requestCameraPermission]);
+
+  // Revalida automaticamente a permissão ao voltar das Configurações do aparelho (Android/iOS)
+  useEffect(() => {
+    if (cameraPermission?.granted) return;
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        void getCameraPermissions();
+      }
+    });
+    return () => {
+      subscription.remove();
+    };
+  }, [cameraPermission?.granted, getCameraPermissions]);
 
   const executeRecordingSequence = useCallback(async () => {
     if (!isMountedRef.current) return;
@@ -270,6 +285,7 @@ export default function FaceCaptureScreen({
 
   // ---------------------------------------------------------------- Permissão de câmera negada
   if (!cameraPermission.granted) {
+    const isPermissionBlocked = cameraPermission.canAskAgain === false;
     return (
       <View
         style={[
@@ -296,21 +312,45 @@ export default function FaceCaptureScreen({
             <CameraIcon size={34} color={palette.primaryText} />
           </View>
           <Text style={[styles.title, { color: palette.textPrimary, fontSize: fs(24) }]}>
-            Precisamos da sua câmera
+            {isPermissionBlocked
+              ? 'Libere a câmera nas configurações'
+              : 'Precisamos da sua câmera'}
           </Text>
           <Text style={[styles.subtitle, { color: palette.textSecondary, fontSize: fs(16) }]}>
-            A câmera frontal grava um vídeo curto de 3 segundos apenas para confirmar que é você
-            mesmo. O vídeo não fica salvo no celular nem aparece no seu perfil.
+            {isPermissionBlocked
+              ? 'A permissão da câmera foi bloqueada neste celular. Como o reconhecimento facial é obrigatório para sua segurança, toque no botão abaixo para abrir as configurações do aparelho e ativar a câmera do BeyondTime.'
+              : 'A câmera frontal grava um vídeo curto de 3 segundos apenas para confirmar que é você mesmo. O vídeo não fica salvo no celular nem aparece no seu perfil.'}
           </Text>
           <View style={styles.actionsFullWidth}>
-            <AccessibleButton
-              label="Permitir câmera"
-              variant="primary"
-              onPress={() => {
-                void requestCameraPermission();
-              }}
-              iconLeft={<CameraIcon size={20} color={palette.textOnPrimary} />}
-            />
+            {isPermissionBlocked ? (
+              <>
+                <AccessibleButton
+                  label="Abrir configurações do celular"
+                  variant="primary"
+                  onPress={() => {
+                    void Linking.openSettings();
+                  }}
+                  iconLeft={<CameraIcon size={20} color={palette.textOnPrimary} />}
+                />
+                <AccessibleButton
+                  label="Já ativei a câmera"
+                  variant="outline"
+                  onPress={() => {
+                    void getCameraPermissions();
+                  }}
+                  iconLeft={<RefreshIcon size={18} color={palette.primaryText} />}
+                />
+              </>
+            ) : (
+              <AccessibleButton
+                label="Permitir câmera"
+                variant="primary"
+                onPress={() => {
+                  void requestCameraPermission();
+                }}
+                iconLeft={<CameraIcon size={20} color={palette.textOnPrimary} />}
+              />
+            )}
             {onCancel && (
               <AccessibleButton label="Voltar" variant="outline" onPress={handleCancel} />
             )}

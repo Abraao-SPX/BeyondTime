@@ -20,6 +20,9 @@ import {
   loadStoredAuthSession,
   markSessionBiometricVerified,
   needsMandatoryBiometricGate,
+  notifyComplianceRequired,
+  requestAuthedJson,
+  setOnComplianceRequired,
   type AuthSession,
 } from './authService';
 
@@ -64,5 +67,37 @@ describe('authService — Portão Biométrico Obrigatório RF-11 (Mobile)', () =
     const reloaded = await loadStoredAuthSession();
     expect(reloaded?.biometricSessionVerified).toBe(true);
     expect(reloaded?.userId).toBe(BASE_SESSION.userId);
+  });
+
+  it('aciona redirecionamento automático quando o servidor responde HTTP 403 de conformidade obrigatória', async () => {
+    const onCompliance = vi.fn();
+    setOnComplianceRequired(onCompliance);
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          code: 'BIOMETRIC_SESSION_VERIFICATION_REQUIRED',
+          detail: 'Confirme sua identidade com reconhecimento facial neste login.',
+        }),
+        { status: 403, headers: { 'Content-Type': 'application/json' } }
+      )
+    ) as unknown as typeof fetch;
+
+    try {
+      await expect(
+        requestAuthedJson(BASE_SESSION, '/api/v1/discovery', { method: 'GET' })
+      ).rejects.toThrow();
+
+      expect(onCompliance).toHaveBeenCalledWith(
+        'BIOMETRIC_SESSION_VERIFICATION_REQUIRED',
+        'Confirme sua identidade com reconhecimento facial neste login.'
+      );
+      expect(notifyComplianceRequired('FORBIDDEN', 'Acesso negado')).toBe(false);
+      expect(onCompliance).toHaveBeenCalledTimes(1);
+    } finally {
+      globalThis.fetch = originalFetch;
+      setOnComplianceRequired(null);
+    }
   });
 });

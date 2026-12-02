@@ -91,12 +91,38 @@ const NON_REFRESHABLE_401_CODES = new Set([
 ]);
 
 export type SessionRefreshedCallback = (session: AuthSession) => void;
+export type ComplianceRequiredCallback = (code: string, message?: string) => void;
+
+export const MANDATORY_COMPLIANCE_403_CODES = new Set([
+  'AGE_REQUIREMENT_NOT_MET',
+  'PROFILE_INCOMPLETE',
+  'HOBBIES_REQUIREMENT_NOT_MET',
+  'BIOMETRIC_ENROLLMENT_REQUIRED',
+  'BIOMETRIC_SESSION_VERIFICATION_REQUIRED',
+]);
 
 let globalSessionRefreshedListener: SessionRefreshedCallback | null = null;
+let globalComplianceRequiredListener: ComplianceRequiredCallback | null = null;
 let inFlightRefreshPromise: Promise<AuthSession | null> | null = null;
 
 export function setOnSessionRefreshed(listener: SessionRefreshedCallback | null): void {
   globalSessionRefreshedListener = listener;
+}
+
+export function setOnComplianceRequired(listener: ComplianceRequiredCallback | null): void {
+  globalComplianceRequiredListener = listener;
+}
+
+export function notifyComplianceRequired(code?: string, message?: string): boolean {
+  if (!code || !MANDATORY_COMPLIANCE_403_CODES.has(code)) {
+    return false;
+  }
+  try {
+    globalComplianceRequiredListener?.(code, message);
+  } catch {
+    // Listener externo não deve mascarar o ApiError original
+  }
+  return true;
 }
 
 export async function saveStoredAuthSession(session: AuthSession): Promise<void> {
@@ -381,8 +407,18 @@ export async function requestAuthedJson<T>(
     ) {
       const refreshed = await refreshSessionWithLock(session, onSessionRefreshed);
       if (refreshed?.accessToken) {
-        return requestJson<T>(path, options, refreshed.accessToken);
+        try {
+          return await requestJson<T>(path, options, refreshed.accessToken);
+        } catch (retryErr: unknown) {
+          if (retryErr instanceof ApiError && retryErr.status === 403) {
+            notifyComplianceRequired(retryErr.code, retryErr.message);
+          }
+          throw retryErr;
+        }
       }
+    }
+    if (err instanceof ApiError && err.status === 403) {
+      notifyComplianceRequired(err.code, err.message);
     }
     throw err;
   }

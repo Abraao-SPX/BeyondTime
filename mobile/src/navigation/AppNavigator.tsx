@@ -33,6 +33,7 @@ import {
   markSessionBiometricVerified,
   needsMandatoryBiometricGate,
   saveStoredAuthSession,
+  setOnComplianceRequired,
   setOnSessionRefreshed,
   type AuthSession,
   type ServerProfile,
@@ -248,7 +249,7 @@ export function AppNavigator() {
     setRecoveredAuthError(null);
   }, []);
 
-  // Sincroniza renovações automáticas de JWT (401 -> refresh) com o estado React (MOB-10)
+  // Sincroniza renovações automáticas de JWT (401 -> refresh) e bloqueios de conformidade (403 -> portão biométrico/onboarding)
   useEffect(() => {
     setOnSessionRefreshed((refreshed) => {
       activeSessionRef.current = refreshed;
@@ -256,8 +257,38 @@ export function AppNavigator() {
         prev && prev.userId === refreshed.userId ? { ...refreshed } : prev
       );
     });
+    setOnComplianceRequired((code) => {
+      const current = activeSessionRef.current;
+      if (!current) return;
+      if (
+        code === 'BIOMETRIC_SESSION_VERIFICATION_REQUIRED' ||
+        code === 'BIOMETRIC_ENROLLMENT_REQUIRED'
+      ) {
+        const unsynced: AuthSession = { ...current, biometricSessionVerified: false };
+        activeSessionRef.current = unsynced;
+        setAuthSession(unsynced);
+        void saveStoredAuthSession(unsynced);
+        if (code === 'BIOMETRIC_ENROLLMENT_REQUIRED') {
+          setOnboardingData((prev) => ({ ...prev, isFaceVerified: false }));
+        }
+        if (stompRef.current) {
+          stompRef.current.disconnect();
+          stompRef.current = null;
+        }
+        setActiveConversationId(null);
+        setRoute('facialVerification');
+      } else if (code === 'PROFILE_INCOMPLETE' || code === 'HOBBIES_REQUIREMENT_NOT_MET') {
+        if (stompRef.current) {
+          stompRef.current.disconnect();
+          stompRef.current = null;
+        }
+        setActiveConversationId(null);
+        setRoute('onboarding');
+      }
+    });
     return () => {
       setOnSessionRefreshed(null);
+      setOnComplianceRequired(null);
     };
   }, []);
 
