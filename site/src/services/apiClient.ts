@@ -9,16 +9,28 @@ let authSessionGeneration = 0;
 let inFlightRefreshPromise: Promise<RefreshOutcome> | null = null;
 let onSessionUpdatedCb: ((session: AuthSession) => void) | null = null;
 let onSessionExpiredCb: (() => void) | null = null;
+let onComplianceRequiredCb: ((code: string, message?: string) => void) | null = null;
+
+export const MANDATORY_COMPLIANCE_403_CODES = new Set([
+  'AGE_REQUIREMENT_NOT_MET',
+  'PROFILE_INCOMPLETE',
+  'HOBBIES_REQUIREMENT_NOT_MET',
+  'BIOMETRIC_ENROLLMENT_REQUIRED',
+  'BIOMETRIC_SESSION_VERIFICATION_REQUIRED',
+]);
 
 export function registerSessionLifecycleCallbacks(callbacks: {
   onSessionUpdated?: (session: AuthSession) => void;
   onSessionExpired?: () => void;
+  onComplianceRequired?: (code: string, message?: string) => void;
 }): () => void {
   onSessionUpdatedCb = callbacks.onSessionUpdated ?? null;
   onSessionExpiredCb = callbacks.onSessionExpired ?? null;
+  onComplianceRequiredCb = callbacks.onComplianceRequired ?? null;
   return () => {
     onSessionUpdatedCb = null;
     onSessionExpiredCb = null;
+    onComplianceRequiredCb = null;
   };
 }
 
@@ -123,6 +135,16 @@ export async function fetchWithSessionRefresh(
         0,
         'NETWORK_ERROR'
       );
+    }
+  }
+  if (response.status === 403 && startGen === authSessionGeneration && typeof response.clone === 'function') {
+    try {
+      const data = (await response.clone().json()) as ProblemDetailPayload;
+      if (data?.code && MANDATORY_COMPLIANCE_403_CODES.has(data.code)) {
+        onComplianceRequiredCb?.(data.code, data.detail || data.title);
+      }
+    } catch {
+      // ignora payload 403 não-JSON
     }
   }
   return response;
@@ -395,6 +417,26 @@ export async function confirmPasswordReset(
   });
 }
 
+export interface AuthMeComplianceResponse {
+  userId: string;
+  email: string;
+  role: string;
+  hasPassword: boolean;
+  profileCompleted: boolean;
+  hobbiesCount: number;
+  hobbiesRequirementMet: boolean;
+  biometricEnrolled: boolean;
+  biometricSessionVerified: boolean;
+  mandatoryComplianceMet: boolean;
+  missingRequirements: string[];
+}
+
+export async function fetchAuthMe(session: AuthSession): Promise<AuthMeComplianceResponse> {
+  return authedJson<AuthMeComplianceResponse>(session, '/api/v1/auth/me', {
+    method: 'GET',
+  });
+}
+
 export function markSessionBiometricVerified(session: AuthSession): AuthSession {
   const updated: AuthSession = {
     ...session,
@@ -425,8 +467,8 @@ export async function refreshSession(
   if (typeof session.hasPassword !== 'boolean' && typeof previousSession?.hasPassword === 'boolean') {
     session.hasPassword = previousSession.hasPassword;
   }
-  if (previousSession?.biometricSessionVerified) {
-    session.biometricSessionVerified = true;
+  if (typeof session.biometricSessionVerified !== 'boolean') {
+    session.biometricSessionVerified = Boolean(previousSession?.biometricSessionVerified);
   }
   const rememberMe = Boolean(previousSession?.rememberMe);
   session.rememberMe = rememberMe;

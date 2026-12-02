@@ -1,7 +1,10 @@
 package br.com.beyondtime.discovery;
 
+import br.com.beyondtime.auth.domain.AuthSession;
 import br.com.beyondtime.auth.domain.User;
+import br.com.beyondtime.auth.repository.AuthSessionRepository;
 import br.com.beyondtime.auth.repository.UserRepository;
+import br.com.beyondtime.profile.repository.ProfileRepository;
 import br.com.beyondtime.shared.security.JwtService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -16,6 +19,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -42,6 +46,12 @@ class DiscoveryMatchBlockIntegrationTest {
     private UserRepository userRepository;
 
     @Autowired
+    private AuthSessionRepository authSessionRepository;
+
+    @Autowired
+    private ProfileRepository profileRepository;
+
+    @Autowired
     private PasswordEncoder passwordEncoder;
 
     @Autowired
@@ -61,24 +71,41 @@ class DiscoveryMatchBlockIntegrationTest {
         userB = createUser("marcos-" + suffix + "@beyondtime.test", LocalDate.of(1960, 8, 22));
         userC = createUser("roberto-" + suffix + "@beyondtime.test", LocalDate.of(1955, 11, 3));
 
-        tokenA = "Bearer " + jwtService.generateAccessToken(userA);
-        tokenB = "Bearer " + jwtService.generateAccessToken(userB);
-        tokenC = "Bearer " + jwtService.generateAccessToken(userC);
+        tokenA = createVerifiedBearerToken(userA);
+        tokenB = createVerifiedBearerToken(userB);
+        tokenC = createVerifiedBearerToken(userC);
 
         // User A: Aracaju, Amizade, hobbies [Forró, Caminhada, Jardinagem]
         upsertProfile(tokenA, "Helena Tavares " + suffix, "Aracaju (SE)", "Amizade",
                 "Amo caminhar na Orla de Atalaia e dançar forró.",
                 List.of("forro-tradicional", "caminhada-orla", "jardinagem"));
+        grantVerifiedBadge(userA.getId());
 
         // User B: Aracaju, Amizade, mesmos 3 hobbies -> afinidade máxima com A
         upsertProfile(tokenB, "Marcos Mendonça " + suffix, "Aracaju (SE)", "Amizade",
                 "Gosto de caminhadas tranquilas, jardinagem e forró pé-de-serra.",
                 List.of("forro-tradicional", "caminhada-orla", "jardinagem"));
+        grantVerifiedBadge(userB.getId());
 
         // User C: Lagarto, Relacionamento, apenas 1 hobby em comum (jardinagem) -> afinidade menor
         upsertProfile(tokenC, "Roberto Prado " + suffix, "Lagarto (SE)", "Relacionamento",
                 "Valorizo boas conversas e leitura.",
                 List.of("jardinagem", "leitura", "fotografia"));
+        grantVerifiedBadge(userC.getId());
+    }
+
+    private String createVerifiedBearerToken(User user) {
+        AuthSession session = new AuthSession(user, "email", OffsetDateTime.now().plusDays(1));
+        session.markBiometricVerified(null, OffsetDateTime.now());
+        session = authSessionRepository.save(session);
+        return "Bearer " + jwtService.generateAccessToken(user, session.getId());
+    }
+
+    private void grantVerifiedBadge(UUID userId) {
+        profileRepository.findByUserId(userId).ifPresent(profile -> {
+            profile.grantVerifiedBadge50Plus();
+            profileRepository.save(profile);
+        });
     }
 
     private User createUser(String email, LocalDate birthDate) {

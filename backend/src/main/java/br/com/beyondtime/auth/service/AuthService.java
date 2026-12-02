@@ -1,5 +1,6 @@
 package br.com.beyondtime.auth.service;
 
+import br.com.beyondtime.auth.domain.AuthSession;
 import br.com.beyondtime.auth.domain.LgpdDataRequest;
 import br.com.beyondtime.auth.domain.OAuthProvider;
 import br.com.beyondtime.auth.domain.PasswordResetToken;
@@ -21,6 +22,7 @@ import br.com.beyondtime.auth.dto.SocialLoginRequest;
 import br.com.beyondtime.auth.dto.VerifyResetCodeRequest;
 import br.com.beyondtime.auth.dto.VerifyResetCodeResponse;
 import br.com.beyondtime.auth.dto.FirebaseTokenClaims;
+import br.com.beyondtime.auth.repository.AuthSessionRepository;
 import br.com.beyondtime.auth.repository.LgpdDataRequestRepository;
 import br.com.beyondtime.auth.repository.PasswordResetTokenRepository;
 import br.com.beyondtime.auth.repository.RefreshTokenRepository;
@@ -34,6 +36,7 @@ import br.com.beyondtime.profile.service.AvatarService;
 import br.com.beyondtime.shared.exception.BusinessException;
 import br.com.beyondtime.shared.security.AuthenticatedUser;
 import br.com.beyondtime.shared.security.JwtService;
+import br.com.beyondtime.shared.security.MandatoryAccountComplianceService;
 import br.com.beyondtime.shared.util.AgeValidator;
 import br.com.beyondtime.shared.util.XssSanitizer;
 import org.slf4j.Logger;
@@ -76,6 +79,7 @@ public class AuthService {
 
     private final UserRepository userRepository;
     private final UserOAuthAccountRepository oauthAccountRepository;
+    private final AuthSessionRepository authSessionRepository;
     private final RefreshTokenRepository refreshTokenRepository;
     private final PasswordResetTokenRepository passwordResetTokenRepository;
     private final LgpdDataRequestRepository lgpdDataRequestRepository;
@@ -84,6 +88,7 @@ public class AuthService {
     private final AvatarService avatarService;
     private final BiometricServiceClient biometricServiceClient;
     private final ChatMediaService chatMediaService;
+    private final MandatoryAccountComplianceService complianceService;
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
     private final PasswordResetMailService passwordResetMailService;
@@ -100,6 +105,7 @@ public class AuthService {
     public AuthService(
             UserRepository userRepository,
             UserOAuthAccountRepository oauthAccountRepository,
+            AuthSessionRepository authSessionRepository,
             RefreshTokenRepository refreshTokenRepository,
             PasswordResetTokenRepository passwordResetTokenRepository,
             LgpdDataRequestRepository lgpdDataRequestRepository,
@@ -108,6 +114,7 @@ public class AuthService {
             AvatarService avatarService,
             BiometricServiceClient biometricServiceClient,
             ChatMediaService chatMediaService,
+            MandatoryAccountComplianceService complianceService,
             PasswordEncoder passwordEncoder,
             JwtService jwtService,
             PasswordResetMailService passwordResetMailService,
@@ -121,6 +128,7 @@ public class AuthService {
             @Value("${beyondtime.security.login.lock-minutes:15}") long loginLockMinutes) {
         this.userRepository = userRepository;
         this.oauthAccountRepository = oauthAccountRepository;
+        this.authSessionRepository = authSessionRepository;
         this.refreshTokenRepository = refreshTokenRepository;
         this.passwordResetTokenRepository = passwordResetTokenRepository;
         this.lgpdDataRequestRepository = lgpdDataRequestRepository;
@@ -129,6 +137,7 @@ public class AuthService {
         this.avatarService = avatarService;
         this.biometricServiceClient = biometricServiceClient;
         this.chatMediaService = chatMediaService;
+        this.complianceService = complianceService;
         this.passwordEncoder = passwordEncoder;
         this.jwtService = jwtService;
         this.passwordResetMailService = passwordResetMailService;
@@ -242,11 +251,19 @@ public class AuthService {
                         "Usuário não encontrado.",
                         HttpStatus.NOT_FOUND
                 ));
+        MandatoryAccountComplianceService.ComplianceReport compliance = complianceService.evaluate(currentUser);
         return new AuthMeResponse(
                 user.getId(),
                 user.getEmail(),
                 user.getRole(),
-                user.getPasswordHash() != null
+                user.getPasswordHash() != null,
+                compliance.profileCompleted(),
+                compliance.hobbiesCount(),
+                compliance.hobbiesRequirementMet(),
+                compliance.biometricEnrolled(),
+                compliance.biometricSessionVerified(),
+                compliance.mandatoryComplianceMet(),
+                compliance.missingRequirements()
         );
     }
 
@@ -396,9 +413,14 @@ public class AuthService {
                 ));
 
         if (storedToken.getRevokedAt() != null) {
+            OffsetDateTime nowRevoke = OffsetDateTime.now();
             refreshTokenRepository.revokeAllActiveTokensByUserId(
                     storedToken.getUser().getId(),
-                    OffsetDateTime.now()
+                    nowRevoke
+            );
+            authSessionRepository.revokeAllActiveSessionsByUserId(
+                    storedToken.getUser().getId(),
+                    nowRevoke
             );
             log.warn("[BeyondTime Auth] Reuso de refresh token revogado detectado para userId={}. Todas as sessões ativas foram revogadas.",
                     storedToken.getUser().getId());
@@ -420,10 +442,30 @@ public class AuthService {
         User user = storedToken.getUser();
         ensureUserIsActive(user);
 
+        OffsetDateTime now = OffsetDateTime.now();
+        AuthSession existingSession = null;
+        if (storedToken.getAuthSessionId() != null) {
+            existingSession = authSessionRepository
+                    .findByIdAndUserId(storedToken.getAuthSessionId(), user.getId())
+                    .orElse(null);
+            if (existingSession == null || !existingSession.isActiveAt(now)) {
+                storedToken.revoke();
+                refreshTokenRepository.save(storedToken);
+                throw new BusinessException(
+                        "EXPIRED_OR_REVOKED_REFRESH_TOKEN",
+                        "Sessão expirada ou revogada. Faça login novamente.",
+                        HttpStatus.UNAUTHORIZED
+                );
+            }
+        }
+
         storedToken.revoke();
         refreshTokenRepository.save(storedToken);
 
-        return issueTokensForUser(user, resolveAuthProvider(user));
+        String authProvider = existingSession != null
+                ? existingSession.getAuthProvider()
+                : resolveAuthProvider(user);
+        return issueTokensForSession(user, authProvider, existingSession);
     }
 
     @Transactional
@@ -436,9 +478,17 @@ public class AuthService {
                     .ifPresent(rt -> {
                         rt.revoke();
                         refreshTokenRepository.save(rt);
+                        if (rt.getAuthSessionId() != null) {
+                            authSessionRepository.findByIdAndUserId(rt.getAuthSessionId(), authenticatedUserId)
+                                    .ifPresent(session -> {
+                                        session.revoke(now);
+                                        authSessionRepository.save(session);
+                                    });
+                        }
                     });
         } else {
             refreshTokenRepository.revokeAllActiveTokensByUserId(authenticatedUserId, now);
+            authSessionRepository.revokeAllActiveSessionsByUserId(authenticatedUserId, now);
         }
         refreshTokenRepository.deleteInactiveTokensByUserId(authenticatedUserId, now);
     }
@@ -508,6 +558,7 @@ public class AuthService {
 
         OffsetDateTime now = OffsetDateTime.now();
         refreshTokenRepository.revokeAllActiveTokensByUserId(user.getId(), now);
+        authSessionRepository.revokeAllActiveSessionsByUserId(user.getId(), now);
         refreshTokenRepository.deleteInactiveTokensByUserId(user.getId(), now);
     }
 
@@ -553,6 +604,7 @@ public class AuthService {
 
         OffsetDateTime now = OffsetDateTime.now();
         refreshTokenRepository.revokeAllActiveTokensByUserId(user.getId(), now);
+        authSessionRepository.revokeAllActiveSessionsByUserId(user.getId(), now);
         refreshTokenRepository.deleteInactiveTokensByUserId(user.getId(), now);
     }
 
@@ -639,9 +691,10 @@ public class AuthService {
         executeDelete("DELETE FROM matches WHERE user_a_id = ? OR user_b_id = ?", user.getId(), user.getId());
         executeDelete("DELETE FROM user_blocks WHERE blocker_user_id = ? OR blocked_user_id = ?", user.getId(), user.getId());
 
-        // Exclusão de tentativas de verificação biométrica e sessões temporárias de handoff (LGPD / RF14 / SEC-ALTA-02)
-        executeDelete("DELETE FROM verification_attempts WHERE user_id = ?", user.getId());
+        // Exclusão de tentativas de verificação biométrica, sessões efêmeras de handoff e sessões de login (LGPD / RF14 / SEC-ALTA-02)
         executeDelete("DELETE FROM biometric_handoff_sessions WHERE user_id = ?", user.getId());
+        executeDelete("DELETE FROM auth_sessions WHERE user_id = ?", user.getId());
+        executeDelete("DELETE FROM verification_attempts WHERE user_id = ?", user.getId());
 
         LgpdDataRequest deletionRequest = lgpdDataRequestRepository.save(
                 biometricServiceClient != null
@@ -786,16 +839,30 @@ public class AuthService {
     }
 
     private AuthResponse issueTokensForUser(User user, String authProvider) {
-        String accessToken = jwtService.generateAccessToken(user);
+        return issueTokensForSession(user, authProvider, null);
+    }
+
+    private AuthResponse issueTokensForSession(User user, String authProvider, AuthSession existingSession) {
+        OffsetDateTime expiresAt = OffsetDateTime.now().plusDays(jwtService.getRefreshTokenExpirationDays());
+        AuthSession session;
+        if (existingSession != null) {
+            existingSession.extendExpiration(expiresAt);
+            session = authSessionRepository.save(existingSession);
+        } else {
+            // RF-11: Todo cadastro ou novo login cria nova sessão com biometric_verified_at = NULL
+            session = authSessionRepository.save(new AuthSession(user, authProvider, expiresAt));
+        }
+
+        String accessToken = jwtService.generateAccessToken(user, session.getId());
         String rawRefreshToken = jwtService.generateRawRefreshToken();
         String refreshTokenHash = jwtService.hashRefreshToken(rawRefreshToken);
 
-        OffsetDateTime expiresAt = OffsetDateTime.now().plusDays(jwtService.getRefreshTokenExpirationDays());
-        refreshTokenRepository.save(new RefreshToken(user, refreshTokenHash, expiresAt));
+        refreshTokenRepository.save(new RefreshToken(user, refreshTokenHash, session.getId(), expiresAt));
 
         return AuthResponse.of(
                 user,
                 authProvider,
+                session.isBiometricallyVerified(),
                 accessToken,
                 rawRefreshToken,
                 jwtService.getAccessTokenExpirationSeconds(),

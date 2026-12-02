@@ -53,6 +53,11 @@ public class BiometricHandoffService {
 
     @Transactional
     public CreateBiometricHandoffResponse createHandoff(UUID authenticatedUserId) {
+        return createHandoff(authenticatedUserId, null);
+    }
+
+    @Transactional
+    public CreateBiometricHandoffResponse createHandoff(UUID authenticatedUserId, UUID authSessionId) {
         if (authenticatedUserId == null) {
             throw new BusinessException("UNAUTHENTICATED", "Usuário não autenticado.", HttpStatus.UNAUTHORIZED);
         }
@@ -72,6 +77,7 @@ public class BiometricHandoffService {
         BiometricHandoffSession session = new BiometricHandoffSession(
                 token,
                 authenticatedUserId,
+                authSessionId,
                 firstName,
                 now,
                 expiresAt
@@ -169,6 +175,7 @@ public class BiometricHandoffService {
         // Valida assinatura HS256, iss, jti anti-replay, exp, verified=true e sub == session.userId
         VerifyBiometricsResponse response = biometricsVerificationService.verifyAndGrantBadge(
                 session.getUserId(),
+                session.getAuthSessionId(),
                 request
         );
 
@@ -215,6 +222,7 @@ public class BiometricHandoffService {
 
         VerifyBiometricsResponse response = biometricsVerificationService.verifyAndGrantBadge(
                 session.getUserId(),
+                session.getAuthSessionId(),
                 new VerifyBiometricsRequest(biometricJwt)
         );
 

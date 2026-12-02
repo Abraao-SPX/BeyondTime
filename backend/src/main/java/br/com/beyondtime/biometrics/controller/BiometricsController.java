@@ -61,7 +61,11 @@ public class BiometricsController {
             throw new BusinessException("UNAUTHENTICATED", "Sessão de usuário não autenticada. Faça login para continuar.", HttpStatus.UNAUTHORIZED);
         }
 
-        VerifyBiometricsResponse response = verificationService.verifyAndGrantBadge(authenticatedUser.userId(), request);
+        VerifyBiometricsResponse response = verificationService.verifyAndGrantBadge(
+                authenticatedUser.userId(),
+                authenticatedUser.sessionId(),
+                request
+        );
         return ResponseEntity.ok(response);
     }
 
@@ -78,7 +82,7 @@ public class BiometricsController {
         }
 
         return ResponseEntity.status(HttpStatus.CREATED)
-                .body(handoffService.createHandoff(authenticatedUser.userId()));
+                .body(handoffService.createHandoff(authenticatedUser.userId(), authenticatedUser.sessionId()));
     }
 
     /**
@@ -142,6 +146,7 @@ public class BiometricsController {
         return ResponseEntity.ok(
                 verificationService.verifyAndGrantBadge(
                         authenticatedUser.userId(),
+                        authenticatedUser.sessionId(),
                         new VerifyBiometricsRequest(biometricJwt)
                 )
         );

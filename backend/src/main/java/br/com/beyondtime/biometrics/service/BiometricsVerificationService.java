@@ -1,5 +1,6 @@
 package br.com.beyondtime.biometrics.service;
 
+import br.com.beyondtime.auth.repository.AuthSessionRepository;
 import br.com.beyondtime.biometrics.domain.VerificationAttempt;
 import br.com.beyondtime.biometrics.domain.VerificationStatus;
 import br.com.beyondtime.biometrics.domain.VerificationType;
@@ -19,6 +20,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.OffsetDateTime;
 import java.util.UUID;
 
 @Service
@@ -30,20 +32,31 @@ public class BiometricsVerificationService {
     private final ProfileRepository profileRepository;
     private final VerificationAttemptRepository verificationAttemptRepository;
     private final UsedBiometricUnlockJtiRepository usedBiometricUnlockJtiRepository;
+    private final AuthSessionRepository authSessionRepository;
 
     public BiometricsVerificationService(
             BiometricTokenValidator tokenValidator,
             ProfileRepository profileRepository,
             VerificationAttemptRepository verificationAttemptRepository,
-            UsedBiometricUnlockJtiRepository usedBiometricUnlockJtiRepository) {
+            UsedBiometricUnlockJtiRepository usedBiometricUnlockJtiRepository,
+            AuthSessionRepository authSessionRepository) {
         this.tokenValidator = tokenValidator;
         this.profileRepository = profileRepository;
         this.verificationAttemptRepository = verificationAttemptRepository;
         this.usedBiometricUnlockJtiRepository = usedBiometricUnlockJtiRepository;
+        this.authSessionRepository = authSessionRepository;
     }
 
     @Transactional
     public VerifyBiometricsResponse verifyAndGrantBadge(UUID authenticatedUserId, VerifyBiometricsRequest request) {
+        return verifyAndGrantBadge(authenticatedUserId, null, request);
+    }
+
+    @Transactional
+    public VerifyBiometricsResponse verifyAndGrantBadge(
+            UUID authenticatedUserId,
+            UUID authSessionId,
+            VerifyBiometricsRequest request) {
         if (authenticatedUserId == null) {
             throw new BusinessException("UNAUTHENTICATED", "Usuário não autenticado.", HttpStatus.UNAUTHORIZED);
         }
@@ -106,11 +119,19 @@ public class BiometricsVerificationService {
                 distance,
                 jwtIdentifier
         );
-        verificationAttemptRepository.save(attempt);
+        VerificationAttempt savedAttempt = verificationAttemptRepository.save(attempt);
 
-        // 6. Concede o Selo de Verificado 50+ e atualiza status do perfil
+        // 7. Concede o Selo de Verificado 50+ e atualiza status do perfil no PostgreSQL
         profile.grantVerifiedBadge50Plus();
         profileRepository.save(profile);
+
+        // 8. RF-11: Grava a aprovação biométrica diretamente na sessão de login atual (auth_sessions)
+        if (authSessionId != null && authSessionRepository != null) {
+            authSessionRepository.findByIdAndUserId(authSessionId, authenticatedUserId).ifPresent(authSession -> {
+                authSession.markBiometricVerified(savedAttempt.getId(), OffsetDateTime.now());
+                authSessionRepository.save(authSession);
+            });
+        }
 
         log.info("Selo de Verificado 50+ concedido com sucesso para o usuário {} (perfil {})", authenticatedUserId, profile.getId());
 

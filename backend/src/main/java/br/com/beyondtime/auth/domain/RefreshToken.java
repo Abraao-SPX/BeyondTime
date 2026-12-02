@@ -29,6 +29,9 @@ public class RefreshToken {
     @Column(name = "token_hash", nullable = false, unique = true, length = 255)
     private String tokenHash;
 
+    @Column(name = "auth_session_id")
+    private UUID authSessionId;
+
     @Column(name = "expires_at", nullable = false)
     private OffsetDateTime expiresAt;
 
@@ -42,8 +45,13 @@ public class RefreshToken {
     }
 
     public RefreshToken(User user, String tokenHash, OffsetDateTime expiresAt) {
+        this(user, tokenHash, null, expiresAt);
+    }
+
+    public RefreshToken(User user, String tokenHash, UUID authSessionId, OffsetDateTime expiresAt) {
         this.user = user;
         this.tokenHash = tokenHash;
+        this.authSessionId = authSessionId;
         this.expiresAt = expiresAt;
     }
 
@@ -64,6 +72,10 @@ public class RefreshToken {
 
     public String getTokenHash() {
         return tokenHash;
+    }
+
+    public UUID getAuthSessionId() {
+        return authSessionId;
     }
 
     public OffsetDateTime getExpiresAt() {

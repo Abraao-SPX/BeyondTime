@@ -32,6 +32,7 @@ export interface AuthSession {
   role: string;
   authProvider?: AuthProviderType;
   hasPassword?: boolean;
+  biometricSessionVerified?: boolean;
 }
 
 export interface ServerProfile {
@@ -90,12 +91,38 @@ const NON_REFRESHABLE_401_CODES = new Set([
 ]);
 
 export type SessionRefreshedCallback = (session: AuthSession) => void;
+export type ComplianceRequiredCallback = (code: string, message?: string) => void;
+
+export const MANDATORY_COMPLIANCE_403_CODES = new Set([
+  'AGE_REQUIREMENT_NOT_MET',
+  'PROFILE_INCOMPLETE',
+  'HOBBIES_REQUIREMENT_NOT_MET',
+  'BIOMETRIC_ENROLLMENT_REQUIRED',
+  'BIOMETRIC_SESSION_VERIFICATION_REQUIRED',
+]);
 
 let globalSessionRefreshedListener: SessionRefreshedCallback | null = null;
+let globalComplianceRequiredListener: ComplianceRequiredCallback | null = null;
 let inFlightRefreshPromise: Promise<AuthSession | null> | null = null;
 
 export function setOnSessionRefreshed(listener: SessionRefreshedCallback | null): void {
   globalSessionRefreshedListener = listener;
+}
+
+export function setOnComplianceRequired(listener: ComplianceRequiredCallback | null): void {
+  globalComplianceRequiredListener = listener;
+}
+
+export function notifyComplianceRequired(code?: string, message?: string): boolean {
+  if (!code || !MANDATORY_COMPLIANCE_403_CODES.has(code)) {
+    return false;
+  }
+  try {
+    globalComplianceRequiredListener?.(code, message);
+  } catch {
+    // Listener externo não deve mascarar o ApiError original
+  }
+  return true;
 }
 
 export async function saveStoredAuthSession(session: AuthSession): Promise<void> {
@@ -150,10 +177,39 @@ export async function loadStoredAuthSession(): Promise<AuthSession | null> {
       role: typeof parsed.role === 'string' ? parsed.role : 'USER',
       authProvider: parsed.authProvider,
       hasPassword: typeof parsed.hasPassword === 'boolean' ? parsed.hasPassword : undefined,
+      biometricSessionVerified:
+        typeof parsed.biometricSessionVerified === 'boolean'
+          ? parsed.biometricSessionVerified
+          : undefined,
     };
   } catch {
     return null;
   }
+}
+
+/**
+ * RF-11: Marca a sessão autenticada atual como validada biometricamente e persiste no SecureStore.
+ */
+export async function markSessionBiometricVerified(session: AuthSession): Promise<AuthSession> {
+  const updated: AuthSession = {
+    ...session,
+    biometricSessionVerified: true,
+  };
+  await saveStoredAuthSession(updated);
+  return updated;
+}
+
+/**
+ * RF-11: Portão Biométrico Obrigatório (fail-closed) — mesma regra do site (App.tsx).
+ * - 1º acesso: exige cadastro biométrico (/register + prova de vida) para conceder o Selo 50+.
+ * - Próximos logins: exige reconhecimento facial 1:1 (/verify + prova de vida) na sessão atual.
+ */
+export function needsMandatoryBiometricGate(
+  session: AuthSession | null,
+  profile: Pick<ServerProfile, 'verifiedBadge50plus'> | null
+): boolean {
+  if (!session || !profile) return false;
+  return profile.verifiedBadge50plus !== true || session.biometricSessionVerified !== true;
 }
 
 export async function clearStoredAuthSession(): Promise<void> {
@@ -228,6 +284,32 @@ async function requestJson<T>(
   return (await response.json()) as T;
 }
 
+export interface AuthMeComplianceResponse {
+  userId: string;
+  email: string;
+  role: string;
+  hasPassword: boolean;
+  profileCompleted: boolean;
+  hobbiesCount: number;
+  hobbiesRequirementMet: boolean;
+  biometricEnrolled: boolean;
+  biometricSessionVerified: boolean;
+  mandatoryComplianceMet: boolean;
+  missingRequirements: string[];
+}
+
+export async function fetchAuthMe(
+  session: AuthSession,
+  onSessionRefreshed?: SessionRefreshedCallback
+): Promise<AuthMeComplianceResponse> {
+  return requestAuthedJson<AuthMeComplianceResponse>(
+    session,
+    '/api/v1/auth/me',
+    { method: 'GET' },
+    onSessionRefreshed
+  );
+}
+
 export async function refreshSession(
   refreshToken: string,
   previousSession?: Partial<AuthSession>
@@ -243,6 +325,12 @@ export async function refreshSession(
       typeof refreshed.hasPassword === 'boolean'
         ? refreshed.hasPassword
         : previousSession?.hasPassword,
+    biometricSessionVerified:
+      typeof refreshed.biometricSessionVerified === 'boolean'
+        ? refreshed.biometricSessionVerified
+        : previousSession?.biometricSessionVerified
+          ? true
+          : undefined,
   };
 }
 
@@ -260,6 +348,7 @@ export async function refreshSessionWithLock(
     const previousSnapshot: Partial<AuthSession> = {
       authProvider: session.authProvider,
       hasPassword: session.hasPassword,
+      biometricSessionVerified: session.biometricSessionVerified,
     };
 
     inFlightRefreshPromise = refreshSession(session.refreshToken, previousSnapshot)
@@ -273,6 +362,9 @@ export async function refreshSessionWithLock(
         }
         if (typeof refreshed.hasPassword === 'boolean') {
           session.hasPassword = refreshed.hasPassword;
+        }
+        if (typeof refreshed.biometricSessionVerified === 'boolean') {
+          session.biometricSessionVerified = refreshed.biometricSessionVerified;
         }
 
         const syncedSession: AuthSession = { ...session };
@@ -315,8 +407,18 @@ export async function requestAuthedJson<T>(
     ) {
       const refreshed = await refreshSessionWithLock(session, onSessionRefreshed);
       if (refreshed?.accessToken) {
-        return requestJson<T>(path, options, refreshed.accessToken);
+        try {
+          return await requestJson<T>(path, options, refreshed.accessToken);
+        } catch (retryErr: unknown) {
+          if (retryErr instanceof ApiError && retryErr.status === 403) {
+            notifyComplianceRequired(retryErr.code, retryErr.message);
+          }
+          throw retryErr;
+        }
       }
+    }
+    if (err instanceof ApiError && err.status === 403) {
+      notifyComplianceRequired(err.code, err.message);
     }
     throw err;
   }

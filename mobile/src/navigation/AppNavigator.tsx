@@ -25,11 +25,15 @@ import {
   ApiError,
   clearStoredAuthSession,
   deleteAccountDefinitively,
+  fetchAuthMe,
   fetchMyProfile,
   loadStoredAuthSession,
   loginWithSocial,
   logoutAccount,
+  markSessionBiometricVerified,
+  needsMandatoryBiometricGate,
   saveStoredAuthSession,
+  setOnComplianceRequired,
   setOnSessionRefreshed,
   type AuthSession,
   type ServerProfile,
@@ -245,7 +249,7 @@ export function AppNavigator() {
     setRecoveredAuthError(null);
   }, []);
 
-  // Sincroniza renovações automáticas de JWT (401 -> refresh) com o estado React (MOB-10)
+  // Sincroniza renovações automáticas de JWT (401 -> refresh) e bloqueios de conformidade (403 -> portão biométrico/onboarding)
   useEffect(() => {
     setOnSessionRefreshed((refreshed) => {
       activeSessionRef.current = refreshed;
@@ -253,8 +257,38 @@ export function AppNavigator() {
         prev && prev.userId === refreshed.userId ? { ...refreshed } : prev
       );
     });
+    setOnComplianceRequired((code) => {
+      const current = activeSessionRef.current;
+      if (!current) return;
+      if (
+        code === 'BIOMETRIC_SESSION_VERIFICATION_REQUIRED' ||
+        code === 'BIOMETRIC_ENROLLMENT_REQUIRED'
+      ) {
+        const unsynced: AuthSession = { ...current, biometricSessionVerified: false };
+        activeSessionRef.current = unsynced;
+        setAuthSession(unsynced);
+        void saveStoredAuthSession(unsynced);
+        if (code === 'BIOMETRIC_ENROLLMENT_REQUIRED') {
+          setOnboardingData((prev) => ({ ...prev, isFaceVerified: false }));
+        }
+        if (stompRef.current) {
+          stompRef.current.disconnect();
+          stompRef.current = null;
+        }
+        setActiveConversationId(null);
+        setRoute('facialVerification');
+      } else if (code === 'PROFILE_INCOMPLETE' || code === 'HOBBIES_REQUIREMENT_NOT_MET') {
+        if (stompRef.current) {
+          stompRef.current.disconnect();
+          stompRef.current = null;
+        }
+        setActiveConversationId(null);
+        setRoute('onboarding');
+      }
+    });
     return () => {
       setOnSessionRefreshed(null);
+      setOnComplianceRequired(null);
     };
   }, []);
 
@@ -298,6 +332,10 @@ export function AppNavigator() {
                 );
                 if (!profile) {
                   setRoute('onboarding');
+                } else if (needsMandatoryBiometricGate(session, profile)) {
+                  setActiveTab('discover');
+                  setActiveConversationId(null);
+                  setRoute('facialVerification');
                 } else {
                   setActiveTab('discover');
                   setActiveConversationId(null);
@@ -352,15 +390,28 @@ export function AppNavigator() {
         if (cancelled || !storedSession) return;
 
         try {
-          const profile = await fetchMyProfile(storedSession);
+          const [profile, me] = await Promise.all([
+            fetchMyProfile(storedSession),
+            fetchAuthMe(storedSession).catch(() => null),
+          ]);
           if (cancelled) return;
-          const syncedSession: AuthSession = { ...storedSession };
+          // RF-11: Fonte da verdade no PostgreSQL (auth_sessions.biometric_verified_at)
+          const syncedSession: AuthSession = {
+            ...storedSession,
+            biometricSessionVerified:
+              me && typeof me.biometricSessionVerified === 'boolean'
+                ? me.biometricSessionVerified
+                : storedSession.biometricSessionVerified,
+          };
+          await saveStoredAuthSession(syncedSession);
           activeSessionRef.current = syncedSession;
           setAuthSession(syncedSession);
           setOnboardingData(buildOnboardingDataFromAuth(syncedSession.email, profile));
           setActiveTab('discover');
           setActiveConversationId(null);
-          setRoute('home');
+          setRoute(
+            needsMandatoryBiometricGate(syncedSession, profile) ? 'facialVerification' : 'home'
+          );
         } catch (err: unknown) {
           if (cancelled) return;
           if (err instanceof ApiError && err.status === 404) {
@@ -575,10 +626,20 @@ export function AppNavigator() {
 
   const currentSessionUserId = authSession?.userId ?? null;
 
+  // RF-11: Portão Biométrico Obrigatório (fail-closed) — impede entrada na Home sem cadastro ou reconhecimento 1:1
+  const isFacialVerificationMandatory =
+    authSession !== null &&
+    (!onboardingData.isFaceVerified || authSession.biometricSessionVerified !== true);
+
   // Carrega RF-05, RF-07 e RF-08 em paralelo e conecta WebSocket STOMP (/ws-chat) ao entrar na home autenticado
   useEffect(() => {
     const initialSession = activeSessionRef.current;
-    if (route !== 'home' || !currentSessionUserId || !initialSession) {
+    if (
+      route !== 'home' ||
+      isFacialVerificationMandatory ||
+      !currentSessionUserId ||
+      !initialSession
+    ) {
       if (stompRef.current) {
         stompRef.current.disconnect();
         stompRef.current = null;
@@ -720,6 +781,7 @@ export function AppNavigator() {
     currentSessionUserId,
     enrichMessageWithLocalAntifraud,
     hydrateMessageMedia,
+    isFacialVerificationMandatory,
     isSessionCurrent,
     reloadConversations,
     route,
@@ -733,7 +795,11 @@ export function AppNavigator() {
         return true;
       }
       if (route === 'facialVerification') {
-        setActiveTab('discover');
+        // Quando obrigatória (pós-cadastro ou pós-login), o botão Voltar do Android não pode pular para a Home
+        if (isFacialVerificationMandatory) {
+          return true;
+        }
+        setActiveTab('profile');
         setActiveConversationId(null);
         setRoute('home');
         return true;
@@ -745,7 +811,7 @@ export function AppNavigator() {
       return false;
     });
     return () => subscription.remove();
-  }, [activeConversationId, activeTab, route]);
+  }, [activeConversationId, activeTab, isFacialVerificationMandatory, route]);
 
   const isSocialAccount =
     authSession !== null &&
@@ -1267,8 +1333,14 @@ export function AppNavigator() {
     );
   }
 
+  const isShowingFacialVerification =
+    route === 'facialVerification' || (route === 'home' && isFacialVerificationMandatory);
+
   return (
-    <SafeAreaView style={[styles.safeArea, { backgroundColor: palette.background }]}>
+    <SafeAreaView
+      edges={isShowingFacialVerification ? [] : ['top', 'right', 'bottom', 'left']}
+      style={[styles.safeArea, { backgroundColor: palette.background }]}
+    >
       <StatusBar style={isDark ? 'light' : 'dark'} />
 
       {route === 'splash' && (
@@ -1303,7 +1375,8 @@ export function AppNavigator() {
             }
             setActiveTab('discover');
             setActiveConversationId(null);
-            setRoute('home');
+            // RF-11: Todo novo login exige confirmação facial 1:1 (ou cadastro facial se ainda não possui)
+            setRoute(needsMandatoryBiometricGate(session, profile) ? 'facialVerification' : 'home');
           }}
         />
       )}
@@ -1345,7 +1418,8 @@ export function AppNavigator() {
             }
             setActiveTab('discover');
             setActiveConversationId(null);
-            setRoute('home');
+            // RF-11: Conta existente via login social também passa pelo portão biométrico 1:1
+            setRoute(needsMandatoryBiometricGate(session, profile) ? 'facialVerification' : 'home');
           }}
           onCompleteToFacial={(session) => {
             void saveStoredAuthSession(session);
@@ -1356,34 +1430,47 @@ export function AppNavigator() {
         />
       )}
 
-      {route === 'facialVerification' && (
+      {(route === 'facialVerification' ||
+        (route === 'home' && isFacialVerificationMandatory)) && (
         <FacialVerificationFlowScreen
           session={authSession}
           firstName={onboardingData.fullName.trim().split(/\s+/)[0] || 'Usuário'}
-          onBack={() => {
-            setActiveTab('discover');
-            setActiveConversationId(null);
-            setRoute('home');
-          }}
-          onSkipForLater={() => {
-            setActiveTab('discover');
-            setActiveConversationId(null);
-            setRoute('home');
+          mandatory={isFacialVerificationMandatory}
+          initialEnrolled={onboardingData.isFaceVerified}
+          onBack={
+            isFacialVerificationMandatory
+              ? undefined
+              : () => {
+                  setActiveTab('profile');
+                  setActiveConversationId(null);
+                  setRoute('home');
+                }
+          }
+          onLogout={() => {
+            void handleResetAndExit();
           }}
           onVerificationComplete={(selfieUri) => {
-            setOnboardingData((prev) => ({
-              ...prev,
-              isFaceVerified: true,
-              verifiedSelfieUri: selfieUri,
-            }));
-            setActiveTab('discover');
-            setActiveConversationId(null);
-            setRoute('home');
+            void (async () => {
+              const current = activeSessionRef.current ?? authSession;
+              if (current) {
+                const verifiedSession = await markSessionBiometricVerified(current);
+                activeSessionRef.current = verifiedSession;
+                setAuthSession(verifiedSession);
+              }
+              setOnboardingData((prev) => ({
+                ...prev,
+                isFaceVerified: true,
+                verifiedSelfieUri: selfieUri,
+              }));
+              setActiveTab('discover');
+              setActiveConversationId(null);
+              setRoute('home');
+            })();
           }}
         />
       )}
 
-      {route === 'home' && (
+      {route === 'home' && !isFacialVerificationMandatory && (
         <View style={styles.mainShell}>
           {wave2Error ? (
             <View
