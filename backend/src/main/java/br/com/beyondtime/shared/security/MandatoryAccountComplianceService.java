@@ -1,13 +1,6 @@
 package br.com.beyondtime.shared.security;
 
-import br.com.beyondtime.auth.domain.AuthSession;
-import br.com.beyondtime.auth.domain.User;
-import br.com.beyondtime.auth.repository.AuthSessionRepository;
 import br.com.beyondtime.auth.repository.UserRepository;
-import br.com.beyondtime.profile.domain.Profile;
-import br.com.beyondtime.profile.repository.ProfileHobbyRepository;
-import br.com.beyondtime.profile.repository.ProfileIntentRepository;
-import br.com.beyondtime.profile.repository.ProfileRepository;
 import br.com.beyondtime.shared.util.AgeValidator;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -20,12 +13,13 @@ import java.util.UUID;
 
 /**
  * RF-02, RF-03, RF-11 — Avaliação centralizada e auditável no banco de dados (PostgreSQL)
- * de todos os requisitos obrigatórios para liberar acesso às funcionalidades core do BeyondTime:
+ * em UMA ÚNICA consulta SQL agregada ({@link AccountComplianceProjection}) de todos os
+ * requisitos obrigatórios para liberar acesso às funcionalidades core do BeyondTime:
  *  1. Conta ativa com idade >= 50 anos (RF-02)
- *  2. Perfil completo salvo em `profiles` com cidade em Sergipe (RF-02)
+ *  2. Perfil completo salvo em `profiles` com cidade em Sergipe e objetivo em `profile_intents` (RF-02)
  *  3. Entre 3 e 10 hobbies persistidos em `profile_hobbies` (RF-03)
  *  4. Biometria facial cadastrada e Selo de Verificado 50+ ativo em `profiles` (RF-11)
- *  5. Sessão de login atual validada biometricamente em `auth_sessions.biometric_verified_at` (RF-11)
+ *  5. Sessão de login atual ativa e validada biometricamente em `auth_sessions.biometric_verified_at` (RF-11)
  */
 @Service
 public class MandatoryAccountComplianceService {
@@ -40,22 +34,31 @@ public class MandatoryAccountComplianceService {
     private static final int MAX_HOBBIES = 10;
 
     private final UserRepository userRepository;
-    private final ProfileRepository profileRepository;
-    private final ProfileHobbyRepository profileHobbyRepository;
-    private final ProfileIntentRepository profileIntentRepository;
-    private final AuthSessionRepository authSessionRepository;
 
-    public MandatoryAccountComplianceService(
-            UserRepository userRepository,
-            ProfileRepository profileRepository,
-            ProfileHobbyRepository profileHobbyRepository,
-            ProfileIntentRepository profileIntentRepository,
-            AuthSessionRepository authSessionRepository) {
+    public MandatoryAccountComplianceService(UserRepository userRepository) {
         this.userRepository = userRepository;
-        this.profileRepository = profileRepository;
-        this.profileHobbyRepository = profileHobbyRepository;
-        this.profileIntentRepository = profileIntentRepository;
-        this.authSessionRepository = authSessionRepository;
+    }
+
+    /**
+     * Carrega em um único round-trip SQL a projeção de autenticação + conformidade completa,
+     * evitando consultas duplicadas entre {@link JwtAuthenticationFilter} e {@link MandatoryComplianceFilter}.
+     */
+    @Transactional(readOnly = true)
+    public Optional<AuthenticatedComplianceSnapshot> loadAuthenticatedCompliance(UUID userId, UUID sessionId) {
+        if (userId == null) {
+            return Optional.empty();
+        }
+        Optional<AccountComplianceProjection> projectionOpt = sessionId != null
+                ? userRepository.findAccountComplianceSnapshot(userId, sessionId)
+                : userRepository.findAccountComplianceSnapshotWithoutSession(userId);
+        if (projectionOpt.isEmpty()) {
+            return Optional.empty();
+        }
+        AccountComplianceProjection projection = projectionOpt.get();
+        OffsetDateTime now = OffsetDateTime.now();
+        boolean sessionActive = sessionId == null || projection.isSessionActiveAt(now);
+        ComplianceReport report = buildReport(projection, sessionId, now);
+        return Optional.of(new AuthenticatedComplianceSnapshot(projection, sessionActive, report));
     }
 
     @Transactional(readOnly = true)
@@ -68,70 +71,77 @@ public class MandatoryAccountComplianceService {
 
     @Transactional(readOnly = true)
     public ComplianceReport evaluate(UUID userId, UUID sessionId) {
-        List<String> missing = new ArrayList<>();
+        if (userId == null) {
+            return ComplianceReport.unauthenticated();
+        }
+        Optional<AccountComplianceProjection> projectionOpt = sessionId != null
+                ? userRepository.findAccountComplianceSnapshot(userId, sessionId)
+                : userRepository.findAccountComplianceSnapshotWithoutSession(userId);
 
-        Optional<User> userOpt = userRepository.findById(userId);
-        if (userOpt.isEmpty() || !userOpt.get().isActive()) {
-            missing.add("ACCOUNT_NOT_ACTIVE");
-            return new ComplianceReport(
-                    false, false, 0, false, false, false, false,
-                    List.copyOf(missing),
-                    "ACCOUNT_NOT_ACTIVE",
-                    "Esta conta não está ativa para acessar o BeyondTime."
-            );
+        if (projectionOpt.isEmpty()) {
+            return accountNotActiveReport();
+        }
+        return buildReport(projectionOpt.get(), sessionId, OffsetDateTime.now());
+    }
+
+    @Transactional(readOnly = true)
+    public boolean isCompliant(AuthenticatedUser authenticatedUser) {
+        return evaluate(authenticatedUser).mandatoryComplianceMet();
+    }
+
+    private ComplianceReport buildReport(
+            AccountComplianceProjection projection,
+            UUID expectedSessionId,
+            OffsetDateTime now) {
+        if (projection == null || !projection.isUserActive()) {
+            return accountNotActiveReport();
         }
 
-        User user = userOpt.get();
-        boolean ageEligible = user.getBirthDate() != null
-                && AgeValidator.calculateAge(user.getBirthDate()) >= AgeValidator.MINIMUM_AGE_BEYONDTIME;
+        List<String> missing = new ArrayList<>();
+
+        boolean ageEligible = projection.birthDate() != null
+                && AgeValidator.calculateAge(projection.birthDate()) >= AgeValidator.MINIMUM_AGE_BEYONDTIME;
         if (!ageEligible) {
             missing.add(CODE_AGE_REQUIREMENT_NOT_MET);
         }
 
-        Optional<Profile> profileOpt = profileRepository.findByUserId(userId);
         boolean profileCompleted = false;
         int hobbiesCount = 0;
         boolean hobbiesRequirementMet = false;
         boolean biometricEnrolled = false;
 
-        if (profileOpt.isEmpty()) {
+        if (projection.profileId() == null) {
             missing.add(CODE_PROFILE_INCOMPLETE);
             missing.add(CODE_HOBBIES_REQUIREMENT_NOT_MET);
             missing.add(CODE_BIOMETRIC_ENROLLMENT_REQUIRED);
         } else {
-            Profile profile = profileOpt.get();
-            boolean hasNamesAndCity = profile.getDisplayName() != null && profile.getDisplayName().trim().length() >= 2
-                    && profile.getFirstName() != null && !profile.getFirstName().isBlank()
-                    && profile.getCityId() != null;
-            boolean hasIntent = !profileIntentRepository.findIntentIdsByProfileId(profile.getId()).isEmpty();
+            boolean hasNamesAndCity = projection.displayName() != null
+                    && projection.displayName().trim().length() >= 2
+                    && projection.firstName() != null
+                    && !projection.firstName().isBlank()
+                    && projection.cityId() != null;
+            boolean hasIntent = projection.intentsCount() != null && projection.intentsCount() > 0L;
             profileCompleted = hasNamesAndCity && hasIntent;
             if (!profileCompleted) {
                 missing.add(CODE_PROFILE_INCOMPLETE);
             }
 
-            hobbiesCount = profileHobbyRepository.findHobbyIdsByProfileId(profile.getId()).size();
+            hobbiesCount = projection.hobbiesCount() != null ? Math.toIntExact(projection.hobbiesCount()) : 0;
             hobbiesRequirementMet = hobbiesCount >= MIN_HOBBIES && hobbiesCount <= MAX_HOBBIES;
             if (!hobbiesRequirementMet) {
                 missing.add(CODE_HOBBIES_REQUIREMENT_NOT_MET);
             }
 
-            biometricEnrolled = profile.isVerifiedBadge50plus()
-                    && "VERIFIED".equalsIgnoreCase(profile.getVerificationStatus())
-                    && profile.getVerifiedAt() != null;
+            biometricEnrolled = Boolean.TRUE.equals(projection.verifiedBadge50plus())
+                    && "VERIFIED".equalsIgnoreCase(projection.verificationStatus())
+                    && projection.verifiedAt() != null;
             if (!biometricEnrolled) {
                 missing.add(CODE_BIOMETRIC_ENROLLMENT_REQUIRED);
             }
         }
 
-        boolean biometricSessionVerified = false;
-        if (sessionId != null) {
-            OffsetDateTime now = OffsetDateTime.now();
-            Optional<AuthSession> sessionOpt = authSessionRepository.findByIdAndUserId(sessionId, userId);
-            if (sessionOpt.isPresent()) {
-                AuthSession authSession = sessionOpt.get();
-                biometricSessionVerified = authSession.isActiveAt(now) && authSession.isBiometricallyVerified();
-            }
-        }
+        boolean biometricSessionVerified = expectedSessionId != null
+                && projection.isSessionBiometricallyVerifiedAt(now);
         if (!biometricSessionVerified) {
             missing.add(CODE_BIOMETRIC_SESSION_VERIFICATION_REQUIRED);
         }
@@ -154,9 +164,13 @@ public class MandatoryAccountComplianceService {
         );
     }
 
-    @Transactional(readOnly = true)
-    public boolean isCompliant(AuthenticatedUser authenticatedUser) {
-        return evaluate(authenticatedUser).mandatoryComplianceMet();
+    private ComplianceReport accountNotActiveReport() {
+        return new ComplianceReport(
+                false, false, 0, false, false, false, false,
+                List.of("ACCOUNT_NOT_ACTIVE"),
+                "ACCOUNT_NOT_ACTIVE",
+                "Esta conta não está ativa para acessar o BeyondTime."
+        );
     }
 
     private String resolveFriendlyMessage(String code) {
@@ -177,6 +191,13 @@ public class MandatoryAccountComplianceService {
             default ->
                     "Conclua as etapas obrigatórias da sua conta antes de acessar este recurso.";
         };
+    }
+
+    public record AuthenticatedComplianceSnapshot(
+            AccountComplianceProjection projection,
+            boolean sessionActive,
+            ComplianceReport complianceReport
+    ) {
     }
 
     public record ComplianceReport(

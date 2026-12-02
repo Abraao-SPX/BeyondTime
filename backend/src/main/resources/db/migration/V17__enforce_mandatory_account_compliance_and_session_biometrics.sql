@@ -1,4 +1,4 @@
--- RF-02, RF-03, RF-04, RF-06, RF-11:
+-- RF-02, RF-03, RF-04, RF-06, RF-11 (V17 — reserva V16 para feature/rf-14-avaliacao-sus):
 -- Persistência de sessões de autenticação com validação biométrica obrigatória por login
 -- e constraints de integridade obrigatórias diretamente no PostgreSQL (3FN/5FN).
 
@@ -42,12 +42,16 @@ UPDATE profiles
    AND (verification_status <> 'VERIFIED' OR verified_at IS NULL);
 
 -- 5. Constraints obrigatórias no PostgreSQL (RF-02, RF-06, RF-11)
+-- Aplicadas com NOT VALID para impedir que eventuais registros históricos legados abortem o deploy
+-- no startup do Flyway, impondo validação imediata para todo novo INSERT/UPDATE.
+-- Fuso alinhado a America/Maceio (UTC-3 / Sergipe), idêntico a AgeValidator.SERGIPE_ZONE no Java.
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_users_min_age_50') THEN
         ALTER TABLE users
             ADD CONSTRAINT chk_users_min_age_50
-            CHECK (birth_date <= ((created_at AT TIME ZONE 'UTC')::date - INTERVAL '50 years'));
+            CHECK (birth_date <= ((created_at AT TIME ZONE 'America/Maceio')::date - INTERVAL '50 years'))
+            NOT VALID;
     END IF;
 
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_profiles_verified_badge_consistency') THEN
@@ -56,40 +60,51 @@ BEGIN
             CHECK (
                 verified_badge_50plus = FALSE
                 OR (verification_status = 'VERIFIED' AND verified_at IS NOT NULL)
-            );
+            )
+            NOT VALID;
     END IF;
 
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_profiles_non_empty_names') THEN
         ALTER TABLE profiles
             ADD CONSTRAINT chk_profiles_non_empty_names
-            CHECK (LENGTH(TRIM(display_name)) >= 2 AND LENGTH(TRIM(first_name)) >= 1);
+            CHECK (LENGTH(TRIM(display_name)) >= 2 AND LENGTH(TRIM(first_name)) >= 1)
+            NOT VALID;
     END IF;
 
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_interactions_confirmed_via_modal') THEN
         ALTER TABLE profile_interactions
             ADD CONSTRAINT chk_interactions_confirmed_via_modal
-            CHECK (confirmed_via_modal = TRUE);
+            CHECK (confirmed_via_modal = TRUE)
+            NOT VALID;
     END IF;
 
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_blocks_confirmed_via_modal') THEN
         ALTER TABLE user_blocks
             ADD CONSTRAINT chk_blocks_confirmed_via_modal
-            CHECK (confirmed_via_modal = TRUE);
+            CHECK (confirmed_via_modal = TRUE)
+            NOT VALID;
     END IF;
 
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_lgpd_confirmed_via_modal') THEN
         ALTER TABLE lgpd_data_requests
             ADD CONSTRAINT chk_lgpd_confirmed_via_modal
-            CHECK (confirmed_via_defensive_modal = TRUE);
+            CHECK (confirmed_via_defensive_modal = TRUE)
+            NOT VALID;
     END IF;
 END $$;
 
 -- 6. RF-03: Garante no PostgreSQL o teto máximo de 10 hobbies por perfil
+-- Lock pessimista na linha pai (profiles FOR UPDATE) previne race condition sob READ COMMITTED.
 CREATE OR REPLACE FUNCTION enforce_profile_hobbies_max_10()
 RETURNS TRIGGER AS $$
 DECLARE
     hobby_count INT;
 BEGIN
+    PERFORM 1
+       FROM profiles
+      WHERE id = NEW.profile_id
+        FOR UPDATE;
+
     SELECT COUNT(*) INTO hobby_count
       FROM profile_hobbies
      WHERE profile_id = NEW.profile_id;

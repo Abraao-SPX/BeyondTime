@@ -18,6 +18,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
+import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.UUID;
 
@@ -29,19 +30,29 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     private final JwtService jwtService;
     private final UserRepository userRepository;
     private final AuthSessionRepository authSessionRepository;
+    private final MandatoryAccountComplianceService complianceService;
 
     @Autowired
     public JwtAuthenticationFilter(
             JwtService jwtService,
             UserRepository userRepository,
-            AuthSessionRepository authSessionRepository) {
+            AuthSessionRepository authSessionRepository,
+            MandatoryAccountComplianceService complianceService) {
         this.jwtService = jwtService;
         this.userRepository = userRepository;
         this.authSessionRepository = authSessionRepository;
+        this.complianceService = complianceService;
+    }
+
+    public JwtAuthenticationFilter(
+            JwtService jwtService,
+            UserRepository userRepository,
+            AuthSessionRepository authSessionRepository) {
+        this(jwtService, userRepository, authSessionRepository, null);
     }
 
     public JwtAuthenticationFilter(JwtService jwtService, UserRepository userRepository) {
-        this(jwtService, userRepository, null);
+        this(jwtService, userRepository, null, null);
     }
 
     @Override
@@ -60,10 +71,66 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         if (!jwt.isEmpty() && SecurityContextHolder.getContext().getAuthentication() == null) {
             try {
                 AuthenticatedUser tokenPrincipal = jwtService.parseAccessToken(jwt);
-                var userOpt = userRepository.findById(tokenPrincipal.userId());
+                UUID userId = tokenPrincipal.userId();
+                UUID sessionId = tokenPrincipal.sessionId();
+
+                // Em rotas core, consolida autenticação + sessão + conformidade em UMA ÚNICA query SQL
+                if (complianceService != null && MandatoryComplianceFilter.requiresFullCompliance(request.getRequestURI())) {
+                    var snapshotOpt = complianceService.loadAuthenticatedCompliance(userId, sessionId);
+                    if (snapshotOpt.isPresent()) {
+                        var snapshot = snapshotOpt.get();
+                        AccountComplianceProjection projection = snapshot.projection();
+                        if (projection.isUserActive() && snapshot.sessionActive()) {
+                            request.setAttribute(
+                                    MandatoryComplianceFilter.COMPLIANCE_REPORT_ATTR,
+                                    snapshot.complianceReport()
+                            );
+                            populateSecurityContext(
+                                    request,
+                                    new AuthenticatedUser(
+                                            projection.userId(),
+                                            projection.email(),
+                                            projection.role(),
+                                            sessionId
+                                    )
+                            );
+                        } else {
+                            SecurityContextHolder.clearContext();
+                        }
+                    } else {
+                        SecurityContextHolder.clearContext();
+                    }
+                    filterChain.doFilter(request, response);
+                    return;
+                }
+
+                // Em rotas não-core com sessionId, consolida User + AuthSession em UMA ÚNICA query SQL
+                if (sessionId != null) {
+                    var principalOpt = userRepository.findAuthSessionPrincipalSnapshot(userId, sessionId);
+                    if (principalOpt.isPresent()) {
+                        AuthSessionPrincipalSnapshot principal = principalOpt.get();
+                        if (principal.isUserActive() && principal.isSessionActiveAt(OffsetDateTime.now())) {
+                            populateSecurityContext(
+                                    request,
+                                    new AuthenticatedUser(
+                                            principal.userId(),
+                                            principal.email(),
+                                            principal.role(),
+                                            sessionId
+                                    )
+                            );
+                        } else {
+                            SecurityContextHolder.clearContext();
+                        }
+                        filterChain.doFilter(request, response);
+                        return;
+                    }
+                }
+
+                // Fallback para tokens sem sessionId ou testes unitários com mocks de UserRepository
+                var userOpt = userRepository.findById(userId);
                 if (userOpt.isPresent() && userOpt.get().isActive()) {
                     User user = userOpt.get();
-                    UUID sessionId = tokenPrincipal.sessionId();
                     if (sessionId != null && authSessionRepository != null) {
                         boolean sessionActive = authSessionRepository.findByIdAndUserId(sessionId, user.getId())
                                 .map(AuthSession::isActive)
@@ -75,20 +142,15 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                         }
                     }
 
-                    AuthenticatedUser verifiedPrincipal = new AuthenticatedUser(
-                            user.getId(),
-                            user.getEmail(),
-                            user.getRole(),
-                            sessionId
+                    populateSecurityContext(
+                            request,
+                            new AuthenticatedUser(
+                                    user.getId(),
+                                    user.getEmail(),
+                                    user.getRole(),
+                                    sessionId
+                            )
                     );
-                    var authority = new SimpleGrantedAuthority("ROLE_" + user.getRole().name());
-                    var authToken = new UsernamePasswordAuthenticationToken(
-                            verifiedPrincipal,
-                            null,
-                            List.of(authority)
-                    );
-                    authToken.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
-                    SecurityContextHolder.getContext().setAuthentication(authToken);
                 } else {
                     SecurityContextHolder.clearContext();
                 }
@@ -98,5 +160,16 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         }
 
         filterChain.doFilter(request, response);
+    }
+
+    private void populateSecurityContext(HttpServletRequest request, AuthenticatedUser verifiedPrincipal) {
+        var authority = new SimpleGrantedAuthority("ROLE_" + verifiedPrincipal.role().name());
+        var authToken = new UsernamePasswordAuthenticationToken(
+                verifiedPrincipal,
+                null,
+                List.of(authority)
+        );
+        authToken.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
+        SecurityContextHolder.getContext().setAuthentication(authToken);
     }
 }

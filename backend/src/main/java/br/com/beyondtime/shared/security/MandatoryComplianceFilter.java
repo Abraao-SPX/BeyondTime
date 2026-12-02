@@ -30,6 +30,9 @@ import java.util.List;
 @Component
 public class MandatoryComplianceFilter extends OncePerRequestFilter {
 
+    public static final String COMPLIANCE_REPORT_ATTR =
+            MandatoryComplianceFilter.class.getName() + ".COMPLIANCE_REPORT";
+
     private static final List<String> GATED_CORE_PREFIXES = List.of(
             "/api/v1/discovery",
             "/api/v1/interactions",
@@ -68,7 +71,11 @@ public class MandatoryComplianceFilter extends OncePerRequestFilter {
             return;
         }
 
-        MandatoryAccountComplianceService.ComplianceReport report = complianceService.evaluate(principal);
+        Object cached = request.getAttribute(COMPLIANCE_REPORT_ATTR);
+        MandatoryAccountComplianceService.ComplianceReport report =
+                (cached instanceof MandatoryAccountComplianceService.ComplianceReport preloaded)
+                        ? preloaded
+                        : complianceService.evaluate(principal);
         if (report.mandatoryComplianceMet()) {
             filterChain.doFilter(request, response);
             return;
@@ -90,7 +97,7 @@ public class MandatoryComplianceFilter extends OncePerRequestFilter {
         objectMapper.writeValue(response.getOutputStream(), pd);
     }
 
-    private boolean requiresFullCompliance(String requestUri) {
+    public static boolean requiresFullCompliance(String requestUri) {
         if (requestUri == null || requestUri.isBlank()) {
             return false;
         }

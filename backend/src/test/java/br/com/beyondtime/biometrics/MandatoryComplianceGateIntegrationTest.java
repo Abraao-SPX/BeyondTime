@@ -9,6 +9,11 @@ import br.com.beyondtime.biometrics.dto.VerifyBiometricsRequest;
 import br.com.beyondtime.shared.security.MandatoryAccountComplianceService;
 import br.com.beyondtime.shared.util.AgeValidator;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.EntityManagerFactory;
+import jakarta.persistence.PersistenceContext;
+import org.hibernate.SessionFactory;
+import org.hibernate.stat.Statistics;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -45,7 +50,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @Transactional
 @TestPropertySource(properties = {
-        "beyondtime.biometrics.jwt.secret=test_biometric_secret_key_32_bytes_long_12345"
+        "beyondtime.biometrics.jwt.secret=test_biometric_secret_key_32_bytes_long_12345",
+        "spring.jpa.properties.hibernate.generate_statistics=true"
 })
 class MandatoryComplianceGateIntegrationTest {
 
@@ -59,6 +65,12 @@ class MandatoryComplianceGateIntegrationTest {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private EntityManagerFactory entityManagerFactory;
+
+    @PersistenceContext
+    private EntityManager entityManager;
 
     private String signBiometricJwt(UUID userId) throws Exception {
         String header = Base64.getUrlEncoder().withoutPadding()
@@ -206,9 +218,15 @@ class MandatoryComplianceGateIntegrationTest {
         AuthResponse loginAuth = objectMapper.readValue(loginRes.getResponse().getContentAsString(), AuthResponse.class);
         String loginBearer = "Bearer " + loginAuth.accessToken();
 
+        // Verifica que JwtAuthenticationFilter + MandatoryComplianceFilter executam EXATAMENTE 1 query SQL consolidada
+        entityManager.flush();
+        Statistics stats = entityManagerFactory.unwrap(SessionFactory.class).getStatistics();
+        stats.clear();
         mockMvc.perform(get("/api/v1/discovery").header(HttpHeaders.AUTHORIZATION, loginBearer))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value(MandatoryAccountComplianceService.CODE_BIOMETRIC_SESSION_VERIFICATION_REQUIRED));
+        assertThat(stats.getPrepareStatementCount()).isEqualTo(1L);
+        assertThat(stats.getQueryExecutionCount()).isEqualTo(1L);
 
         // 9. Conclui novo reconhecimento via QR Handoff (PC -> Celular) -> destrava a auth_session do PC no banco
         MvcResult handoffRes = mockMvc.perform(post("/api/v1/profiles/me/biometrics/handoff")
@@ -254,7 +272,7 @@ class MandatoryComplianceGateIntegrationTest {
     }
 
     @Test
-    @DisplayName("Constraints SQL da V16 bloqueiam no banco dados inválidos (selo inconsistente e menor de 50 anos)")
+    @DisplayName("Constraints SQL da V17 bloqueiam no banco dados inválidos (selo inconsistente e menor de 50 anos inclusive por 1 dia)")
     void deveBloquearDadosInvalidosDiretoNoBancoViaCheckConstraints() {
         UUID fakeUserId = UUID.randomUUID();
         // Tenta inserir usuário menor de 50 anos diretamente via SQL -> bloqueado por chk_users_min_age_50
@@ -262,7 +280,16 @@ class MandatoryComplianceGateIntegrationTest {
                 "INSERT INTO users (id, email, birth_date, role, status) VALUES (?, ?, ?, 'USER', 'ACTIVE')",
                 fakeUserId,
                 "menor-" + fakeUserId + "@beyondtime.test",
-                LocalDate.now().minusYears(25)
+                LocalDate.now(AgeValidator.SERGIPE_ZONE).minusYears(25)
+        )).isInstanceOf(DataIntegrityViolationException.class);
+
+        // Tenta inserir usuário que faz 50 anos apenas amanhã (aniversário exato, não apenas ano civil)
+        UUID almost50UserId = UUID.randomUUID();
+        assertThatThrownBy(() -> jdbcTemplate.update(
+                "INSERT INTO users (id, email, birth_date, role, status) VALUES (?, ?, ?, 'USER', 'ACTIVE')",
+                almost50UserId,
+                "quase50-" + almost50UserId + "@beyondtime.test",
+                LocalDate.now(AgeValidator.SERGIPE_ZONE).minusYears(50).plusDays(1)
         )).isInstanceOf(DataIntegrityViolationException.class);
 
         // Insere usuário 50+ válido e tenta inserir perfil com selo TRUE e status PENDING -> bloqueado por chk_profiles_verified_badge_consistency
@@ -271,7 +298,7 @@ class MandatoryComplianceGateIntegrationTest {
                 "INSERT INTO users (id, email, birth_date, role, status) VALUES (?, ?, ?, 'USER', 'ACTIVE')",
                 validUserId,
                 "valido-" + validUserId + "@beyondtime.test",
-                LocalDate.now().minusYears(60)
+                LocalDate.now(AgeValidator.SERGIPE_ZONE).minusYears(60)
         );
         assertThatThrownBy(() -> jdbcTemplate.update(
                 "INSERT INTO profiles (id, user_id, display_name, first_name, city_id, verification_status, verified_badge_50plus) " +

@@ -1,4 +1,4 @@
--- RF-02, RF-03, RF-04, RF-06, RF-11 (H2 Test Migration):
+-- RF-02, RF-03, RF-04, RF-06, RF-11 (H2 Test Migration — V17, reservando V16 para RF-14 SUS):
 -- Persistência de sessões de autenticação com validação biométrica obrigatória por login
 -- e constraints de integridade obrigatórias diretamente no banco.
 
@@ -37,9 +37,10 @@ UPDATE profiles
  WHERE verified_badge_50plus = TRUE
    AND (verification_status <> 'VERIFIED' OR verified_at IS NULL);
 
+-- Comparação exata de aniversário (50 anos completos na data de criação em UTC-3 / Sergipe)
 ALTER TABLE users
     ADD CONSTRAINT chk_users_min_age_50
-    CHECK (DATEDIFF('YEAR', birth_date, CAST(created_at AS DATE)) >= 50);
+    CHECK (birth_date <= DATEADD('YEAR', -50, CAST(created_at AT TIME ZONE '-03:00' AS DATE)));
 
 ALTER TABLE profiles
     ADD CONSTRAINT chk_profiles_verified_badge_consistency
