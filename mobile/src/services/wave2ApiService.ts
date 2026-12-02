@@ -1134,10 +1134,12 @@ export interface IcebreakerResponseDto {
 
 export async function requestIcebreakerSuggestions(
   session: AuthSession,
-  payload: { conversationId?: string; targetUserId?: string }
+  payload: { conversationId?: string; targetUserId?: string },
+  options?: { signal?: AbortSignal }
 ): Promise<IcebreakerResponseDto> {
   return authedRequest<IcebreakerResponseDto>(session, '/api/v1/ai/icebreaker', {
     method: 'POST',
+    signal: options?.signal,
     body: JSON.stringify({
       conversationId: payload.conversationId ?? null,
       targetUserId: payload.targetUserId ?? null,

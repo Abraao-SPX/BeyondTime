@@ -38,6 +38,8 @@ import {
   type ServerProfile,
 } from '../services/authService';
 import { clearLocalChatE2eeData } from '../services/chatE2eeCrypto';
+import { fetchIcebreakersWithTimeout } from '../features/chat/icebreakerApi';
+import { clearIcebreakerSessionCache } from '../features/chat/useIcebreakers';
 import { analyzeMessageOnDevice } from '../services/localAntifraudGuard';
 import {
   clearPendingSocialAuth,
@@ -67,7 +69,6 @@ import {
   markConversationReadRest,
   openOrCreateConversation,
   readLocalUriAsBytes,
-  requestIcebreakerSuggestions,
   sendEncryptedMessageRest,
   sendMatchInteraction,
   uploadEncryptedChatMedia,
@@ -416,6 +417,21 @@ export function AppNavigator() {
     const current = activeSessionRef.current;
     return current !== null && current.userId === session.userId;
   }, []);
+
+  const currentUserId = authSession?.userId ?? null;
+  const icebreakerFetcher = useMemo(
+    () =>
+      currentUserId
+        ? (params: { conversationId: string; targetUserId: string }) => {
+            const latestSession = activeSessionRef.current;
+            if (!latestSession) {
+              return Promise.reject(new Error('NO_ACTIVE_SESSION'));
+            }
+            return fetchIcebreakersWithTimeout(latestSession, params);
+          }
+        : null,
+    [currentUserId]
+  );
 
   const hydrateMessageMedia = useCallback(
     async (
@@ -791,6 +807,7 @@ export function AppNavigator() {
       clearPendingSocialAuth(),
       clearLocalChatE2eeData(currentSession.userId),
     ]);
+    clearIcebreakerSessionCache();
     setAuthSession(null);
     setOnboardingData(INITIAL_ONBOARDING_DATA);
     setRemoteDiscoveryProfiles([]);
@@ -819,6 +836,7 @@ export function AppNavigator() {
       clearLocalChatE2eeData(currentSession?.userId),
       currentSession ? logoutAccount(currentSession) : Promise.resolve(),
     ]);
+    clearIcebreakerSessionCache();
     setAuthSession(null);
     setOnboardingData(INITIAL_ONBOARDING_DATA);
     setRemoteDiscoveryProfiles([]);
@@ -1520,14 +1538,7 @@ export function AppNavigator() {
                   defaultReasonCode: mapRiskLabelToDefaultReason(suggestedRiskLabel),
                 })
               }
-              onRequestIcebreakers={async (conv) => {
-                if (!authSession) return [];
-                const res = await requestIcebreakerSuggestions(authSession, {
-                  conversationId: conv.id,
-                  targetUserId: conv.profileId,
-                });
-                return res.suggestions ?? [];
-              }}
+              icebreakerFetcher={icebreakerFetcher}
             />
           ) : (
             <>
