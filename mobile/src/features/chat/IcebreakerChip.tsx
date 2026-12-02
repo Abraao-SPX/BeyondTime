@@ -19,7 +19,7 @@ export function IcebreakerChip({ item, selected, onPress }: IcebreakerChipProps)
       onPress={() => onPress(item)}
       activeOpacity={0.82}
       accessibilityRole="button"
-      accessibilityLabel={`Usar a ideia: ${item.text}`}
+      accessibilityLabel={`Ver 3 opções de frase sobre ${item.label}`}
       accessibilityState={{ selected }}
       style={[
         styles.chip,

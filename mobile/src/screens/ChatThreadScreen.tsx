@@ -31,7 +31,11 @@ import {
 } from '../components/Icons';
 import { IcebreakerCard } from '../features/chat/IcebreakerCard';
 import type { IcebreakerFetcher } from '../features/chat/icebreakerApi';
-import type { IcebreakerItem } from '../features/chat/icebreakerFallback';
+import {
+  reconcileSelectionAfterManualEdit,
+  shouldShowIcebreakerCard,
+  type IcebreakerItem,
+} from '../features/chat/icebreakerFallback';
 import { useIcebreakers } from '../features/chat/useIcebreakers';
 import { getHobbyLabelById } from '../services/discoveryService';
 import { TOUCH_TARGET_MIN } from '../theme/theme';
@@ -228,6 +232,8 @@ export function ChatThreadScreen({
       const result = await onSendMessage(conversation.id, clean, { kind: 'text' });
       if (result !== false) {
         setDraft('');
+        setSelectedIcebreakerId(null);
+        setSelectedIcebreakerText(null);
       }
     } finally {
       setIsSending(false);
@@ -547,23 +553,20 @@ export function ChatThreadScreen({
             >
               {conversation.fullName}, {conversation.age}
             </Text>
-            <View style={styles.onlineStatusRow}>
-              <View
-                style={[
-                  styles.onlineGreenDot,
-                  { backgroundColor: palette.verifiedText },
-                ]}
-              />
-              <Text
-                numberOfLines={1}
-                style={[
-                  styles.contactStatus,
-                  { color: palette.textSecondary, fontSize: fs(13) },
-                ]}
-              >
-                Online agora · {conversation.city}
-              </Text>
-            </View>
+            <Text
+              numberOfLines={1}
+              style={[
+                styles.contactStatus,
+                {
+                  color: conversation.verified ? palette.verifiedText : palette.textSecondary,
+                  fontSize: fs(13),
+                },
+              ]}
+            >
+              {conversation.verified
+                ? `Verificado · ${conversation.city}`
+                : conversation.city}
+            </Text>
           </View>
         </View>
 
@@ -572,13 +575,21 @@ export function ChatThreadScreen({
             onPress={() => setShowMoreMenu(true)}
             activeOpacity={0.75}
             accessibilityRole="button"
-            accessibilityLabel={`Mais opções para ${conversation.fullName}`}
+            accessibilityLabel={`Opções de segurança para ${conversation.fullName}`}
             style={[
-              styles.headerCircleBtn,
+              styles.headerOptionsBtn,
               { backgroundColor: palette.surface, borderColor: palette.border },
             ]}
           >
-            <MoreHorizontalIcon size={20} color={palette.textPrimary} />
+            <MoreHorizontalIcon size={18} color={palette.textPrimary} />
+            <Text
+              style={[
+                styles.headerOptionsBtnText,
+                { color: palette.textPrimary, fontSize: fs(13) },
+              ]}
+            >
+              Opções
+            </Text>
           </TouchableOpacity>
         ) : null}
       </View>
@@ -1097,7 +1108,7 @@ export function ChatThreadScreen({
       ) : null}
 
       {/* RF-10: Cartão "Ideias para iniciar a conversa" — visível apenas enquanto o chat estiver vazio */}
-      {isEmptyConversation && !isRecording ? (
+      {shouldShowIcebreakerCard(conversation.messages.length, isRecording) ? (
         <IcebreakerCard
           status={icebreakerStatus}
           suggestions={icebreakerSuggestions}
@@ -1106,6 +1117,7 @@ export function ChatThreadScreen({
           onSelectSuggestion={handleSelectIcebreaker}
           onRegenerate={() => {
             setSelectedIcebreakerId(null);
+            setSelectedIcebreakerText(null);
             void handleRegenerateIcebreakers();
           }}
         />
@@ -1213,9 +1225,14 @@ export function ChatThreadScreen({
               value={draft}
               onChangeText={(text) => {
                 setDraft(text);
-                if (selectedIcebreakerId && text !== selectedIcebreakerText) {
-                  setSelectedIcebreakerId(null);
-                  setSelectedIcebreakerText(null);
+                const reconciled = reconcileSelectionAfterManualEdit(
+                  selectedIcebreakerId,
+                  selectedIcebreakerText,
+                  text
+                );
+                if (reconciled.selectedId !== selectedIcebreakerId) {
+                  setSelectedIcebreakerId(reconciled.selectedId);
+                  setSelectedIcebreakerText(reconciled.selectedText);
                 }
               }}
               multiline
@@ -1889,15 +1906,18 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  onlineStatusRow: {
+  headerOptionsBtn: {
+    minHeight: TOUCH_TARGET_MIN,
+    borderRadius: TOUCH_TARGET_MIN / 2,
+    borderWidth: 1.2,
+    paddingHorizontal: 12,
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     gap: 6,
   },
-  onlineGreenDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
+  headerOptionsBtnText: {
+    fontWeight: '700',
   },
   moreMenuOptionBtn: {
     minHeight: TOUCH_TARGET_MIN,

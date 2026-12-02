@@ -35,7 +35,7 @@ export const LOCAL_ICEBREAKER_FALLBACK_CATALOG: readonly IcebreakerItem[] = [
   },
   {
     id: 'local-2',
-    label: 'Caminhada na orla',
+    label: 'Caminhada ao ar livre',
     emoji: '🌅',
     text: 'Oi! Você prefere caminhar cedo para aproveitar a brisa ou no fim da tarde vendo o pôr do sol?',
   },
@@ -93,13 +93,13 @@ const KEYWORD_TO_LABEL_EMOJI: Array<{
   emoji: (typeof ALLOWED_ICEBREAKER_EMOJIS)[number];
 }> = [
   { pattern: /mpb|m[uú]sica|samba|choro|seresta|coral|sertanej/i, label: 'Música e MPB', emoji: '🎶' },
-  { pattern: /forr[oó]|dan[cç]a|sal[aã]o/i, label: 'Dança e forró', emoji: '💃' },
-  { pattern: /orla|praia|mar|p[oô]r do sol|sol/i, label: 'Caminhada na orla', emoji: '🌅' },
+  { pattern: /forr[oó]|dan[cç]a|sal[aã]o/i, label: 'Dança e música', emoji: '💃' },
+  { pattern: /orla|praia|mar|p[oô]r do sol|sol/i, label: 'Fim de tarde', emoji: '🌅' },
   { pattern: /caminh|passeio|parque|trilha|bicicleta|viag/i, label: 'Passeio tranquilo', emoji: '🚶' },
   { pattern: /caf[eé]|ch[aá]|prosa|conversa/i, label: 'Tomar um café', emoji: '☕' },
   { pattern: /livro|leitura|hist[oó]ria/i, label: 'Livro favorito', emoji: '📚' },
   { pattern: /planta|jardin|natureza|ecoturismo/i, label: 'Plantas e jardim', emoji: '🌿' },
-  { pattern: /culin[aá]ria|comida|receita|cozinh|almo[cç]o|gastronom|feira/i, label: 'Culinária regional', emoji: '🍲' },
+  { pattern: /culin[aá]ria|comida|receita|cozinh|almo[cç]o|gastronom|feira/i, label: 'Receita de casa', emoji: '🍲' },
   { pattern: /pesca|rio|lago/i, label: 'Pesca tranquila', emoji: '🎣' },
   { pattern: /arte|pintura|artesanato|cinema|teatro|fotograf/i, label: 'Arte e cultura', emoji: '🎨' },
 ];
@@ -127,16 +127,27 @@ function resolveLabelAndEmoji(
       return { label, emoji: rule.emoji };
     }
   }
-  const fallbackItem = LOCAL_ICEBREAKER_FALLBACK_CATALOG[fallbackIndex % LOCAL_ICEBREAKER_FALLBACK_CATALOG.length];
+  const fallbackItem =
+    LOCAL_ICEBREAKER_FALLBACK_CATALOG[fallbackIndex % LOCAL_ICEBREAKER_FALLBACK_CATALOG.length];
   return {
-    label: hobby ? shortenLabelToMax3Words(hobby) : category ? shortenLabelToMax3Words(category) : fallbackItem.label,
+    label: hobby
+      ? shortenLabelToMax3Words(hobby)
+      : category
+        ? shortenLabelToMax3Words(category)
+        : fallbackItem.label,
     emoji: fallbackItem.emoji,
   };
 }
 
+let apiBatchCounter = 0;
+
+export function resetApiBatchCounterForTests(): void {
+  apiBatchCounter = 0;
+}
+
 /**
  * Adapta o contrato real do backend (`IcebreakerResponseDto`: suggestions, details, sharedHobbies)
- * para os 3 chips do frame `Chat_Conversa_Individual` (`id`, `label`, `emoji`, `text`).
+ * para os 3 chips do frame `Chat_Conversa_Individual` com IDs únicos por lote.
  */
 export function mapBackendResponseToIcebreakers(
   response: IcebreakerResponseDto | null | undefined
@@ -149,6 +160,7 @@ export function mapBackendResponseToIcebreakers(
         ? response.details.map((d) => d.text)
         : [];
 
+  const batchId = ++apiBatchCounter;
   const seen = new Set<string>();
   const items: IcebreakerItem[] = [];
 
@@ -167,7 +179,7 @@ export function mapBackendResponseToIcebreakers(
     );
 
     items.push({
-      id: String(items.length + 1),
+      id: `api-${batchId}-${items.length + 1}`,
       label,
       emoji,
       text: cleanText,
@@ -177,13 +189,19 @@ export function mapBackendResponseToIcebreakers(
   return items;
 }
 
-export function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+export function withAbortableTimeout<T>(
+  task: (signal: AbortSignal) => Promise<T>,
+  timeoutMs: number
+): Promise<T> {
+  const controller = new AbortController();
+
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => {
+      controller.abort();
       reject(new Error('ICEBREAKER_TIMEOUT'));
     }, timeoutMs);
 
-    promise.then(
+    task(controller.signal).then(
       (value) => {
         clearTimeout(timer);
         resolve(value);
@@ -201,24 +219,24 @@ const TOPIC_EXTRA_PHRASES: Array<{ pattern: RegExp; phrases: readonly string[] }
     pattern: /mpb|m[uú]sica|samba|choro|seresta|coral|sertanej/i,
     phrases: [
       'Qual cantor ou cantora marcou a sua vida e você sempre gosta de ouvir?',
-      'Tem algum show ou música antiga que você nunca esqueceu?',
-      'Hoje estou ouvindo música brasileira por aqui. Qual canção não sai da sua cabeça?',
+      'Tem alguma música antiga que você nunca esqueceu e adora relembrar?',
+      'Qual canção combina com um fim de tarde calmo na sua casa?',
     ],
   },
   {
     pattern: /forr[oó]|dan[cç]a|sal[aã]o/i,
     phrases: [
-      'Você gosta mais de um forró pé de serra animado ou de uma música mais calma para dançar?',
-      'Qual música de forró faz você lembrar de festas boas de São João?',
-      'Faz tempo que você foi a um baile ou encontro para dançar e se divertir?',
+      'Você prefere uma música mais animada ou uma melodia bem calma para dançar?',
+      'Qual ritmo ou canção sempre traz boas lembranças de festas em família?',
+      'Costuma ouvir música para dançar em casa ou prefere apresentações ao vivo?',
     ],
   },
   {
     pattern: /orla|praia|mar|p[oô]r do sol|sol/i,
     phrases: [
-      'Você prefere caminhar cedo na orla ou no fim da tarde vendo o pôr do sol?',
-      'Tem algum cantinho da praia ou da orla onde você gosta de sentar e conversar?',
-      'Caminhar sentindo a brisa do mar renova o dia, não é? Costuma ir quantas vezes na semana?',
+      'Você prefere aproveitar a manhã bem cedo ou o fim de tarde vendo o pôr do sol?',
+      'Tem algum lugar ao ar livre onde você gosta de sentar e conversar com calma?',
+      'Caminhar ao ar livre renova o dia, não é? Costuma sair quantas vezes na semana?',
     ],
   },
   {
@@ -258,15 +276,15 @@ const TOPIC_EXTRA_PHRASES: Array<{ pattern: RegExp; phrases: readonly string[] }
     phrases: [
       'Qual prato caseiro tem cheiro de almoço de domingo e sempre alegra a sua mesa?',
       'Você gosta de cozinhar receitas de família ou experimentar sabores novos?',
-      'Tem alguma comida típica sergipana que você faz questão de preparar ou saborear?',
+      'Tem alguma receita afetiva que você faz questão de preparar em dias especiais?',
     ],
   },
   {
     pattern: /pesca|rio|lago/i,
     phrases: [
       'O que você mais gosta na pescaria: a tranquilidade do lugar ou a boa companhia?',
-      'Qual rio ou lagoa você guarda na memória como o melhor lugar para descansar?',
-      'Costuma aproveitar a manhã bem cedinho na beira da água para relaxar?',
+      'Qual lugar perto da água você guarda na memória como o melhor para descansar?',
+      'Costuma aproveitar a manhã bem cedinho ao ar livre para relaxar?',
     ],
   },
   {
@@ -287,7 +305,7 @@ const GENERIC_TOPIC_PHRASES: readonly string[] = [
 
 /**
  * Gera exatamente 3 opções distintas de frase (`Ideia 1`, `Ideia 2`, `Ideia 3`)
- * para o assunto clicado, começando pela frase principal vinda do backend/catálogo.
+ * para o assunto clicado, preservando SEMPRE a frase principal (`topic.text`) vinda do backend.
  */
 export function buildThreePhrasesForTopic(
   topic: IcebreakerItem,
@@ -307,16 +325,14 @@ export function buildThreePhrasesForTopic(
     candidates.push(clean);
   };
 
-  if (variantOffset === 0) {
-    pushUnique(topic.text);
-  }
+  // Preserva sempre a frase principal retornada pela API/catálogo como Ideia 1
+  pushUnique(topic.text);
 
   for (let i = 0; i < pool.length; i += 1) {
     pushUnique(pool[(i + variantOffset) % pool.length]);
   }
-  pushUnique(topic.text);
-  for (const fallback of GENERIC_TOPIC_PHRASES) {
-    pushUnique(fallback);
+  for (let i = 0; i < GENERIC_TOPIC_PHRASES.length; i += 1) {
+    pushUnique(GENERIC_TOPIC_PHRASES[(i + variantOffset) % GENERIC_TOPIC_PHRASES.length]);
   }
 
   return candidates.slice(0, 3).map((text, idx) => ({
@@ -324,4 +340,22 @@ export function buildThreePhrasesForTopic(
     title: `Ideia ${idx + 1}`,
     text,
   }));
+}
+
+export function shouldShowIcebreakerCard(
+  messageCount: number,
+  isRecording: boolean
+): boolean {
+  return messageCount === 0 && !isRecording;
+}
+
+export function reconcileSelectionAfterManualEdit(
+  selectedId: string | null,
+  selectedText: string | null,
+  nextDraft: string
+): { selectedId: string | null; selectedText: string | null } {
+  if (!selectedId || nextDraft === selectedText) {
+    return { selectedId, selectedText };
+  }
+  return { selectedId: null, selectedText: null };
 }

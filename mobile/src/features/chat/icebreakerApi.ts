@@ -5,11 +5,11 @@ import {
 } from '../../services/wave2ApiService';
 import {
   mapBackendResponseToIcebreakers,
-  withTimeout,
+  withAbortableTimeout,
   type IcebreakerItem,
 } from './icebreakerFallback';
 
-export { withTimeout };
+export { withAbortableTimeout };
 export const ICEBREAKER_CLIENT_TIMEOUT_MS = 2500;
 
 export interface FetchIcebreakerResult {
@@ -30,18 +30,23 @@ function normalizeSource(rawSource?: string | null): 'LLM' | 'FALLBACK' {
 
 /**
  * Chama POST /api/v1/ai/icebreaker reutilizando o cliente HTTP autenticado e o JWT
- * já existentes em wave2ApiService.ts, aplicando timeout estrito de 2,5 s no cliente.
+ * já existentes em wave2ApiService.ts, com cancelamento real via AbortController em 2,5 s.
  */
 export async function fetchIcebreakersWithTimeout(
   session: AuthSession,
   params: { conversationId: string; targetUserId: string },
   timeoutMs = ICEBREAKER_CLIENT_TIMEOUT_MS
 ): Promise<FetchIcebreakerResult> {
-  const response: IcebreakerResponseDto = await withTimeout(
-    requestIcebreakerSuggestions(session, {
-      conversationId: params.conversationId,
-      targetUserId: params.targetUserId,
-    }),
+  const response: IcebreakerResponseDto = await withAbortableTimeout(
+    (signal) =>
+      requestIcebreakerSuggestions(
+        session,
+        {
+          conversationId: params.conversationId,
+          targetUserId: params.targetUserId,
+        },
+        { signal }
+      ),
     timeoutMs
   );
 

@@ -398,13 +398,19 @@ export function AppNavigator() {
     return current !== null && current.userId === session.userId;
   }, []);
 
+  const currentUserId = authSession?.userId ?? null;
   const icebreakerFetcher = useMemo(
     () =>
-      authSession
-        ? (params: { conversationId: string; targetUserId: string }) =>
-            fetchIcebreakersWithTimeout(authSession, params)
+      currentUserId
+        ? (params: { conversationId: string; targetUserId: string }) => {
+            const latestSession = activeSessionRef.current;
+            if (!latestSession) {
+              return Promise.reject(new Error('NO_ACTIVE_SESSION'));
+            }
+            return fetchIcebreakersWithTimeout(latestSession, params);
+          }
         : null,
-    [authSession]
+    [currentUserId]
   );
 
   const hydrateMessageMedia = useCallback(

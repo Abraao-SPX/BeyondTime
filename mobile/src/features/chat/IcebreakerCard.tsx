@@ -82,12 +82,14 @@ export function IcebreakerCard({
       emoji: activeTopic.emoji,
       text: option.text,
     });
+    // Recolhe a Etapa 2 ao selecionar para dar espaço confortável ao teclado virtual e fonte RF-09
+    setActiveTopicId(null);
+    setTopicVariantOffset(0);
   };
 
+  // Desacoplado da regeneração de assuntos (Etapa 1): alterna variações do assunto sem descartar a frase da API
   const handleMoreTopicIdeas = () => {
-    if (isRegenerateDisabled) return;
     setTopicVariantOffset((prev) => prev + 1);
-    onRegenerate();
   };
 
   return (
@@ -273,45 +275,28 @@ export function IcebreakerCard({
 
               <TouchableOpacity
                 onPress={handleMoreTopicIdeas}
-                disabled={isRegenerateDisabled}
                 activeOpacity={0.82}
                 accessibilityRole="button"
-                accessibilityLabel={
-                  isRegenerateDisabled
-                    ? REGENERATE_LIMIT_REACHED_LABEL
-                    : 'Outras ideias'
-                }
-                accessibilityState={{ disabled: isRegenerateDisabled }}
+                accessibilityLabel={`Ver outras variações de frase sobre ${activeTopic.label}`}
                 style={[
                   styles.footerRegenBtn,
                   {
-                    backgroundColor: isRegenerateDisabled
-                      ? palette.background
-                      : palette.surface,
-                    borderColor: isRegenerateDisabled
-                      ? palette.border
-                      : palette.borderStrong,
-                    opacity: isRegenerateDisabled ? 0.72 : 1,
+                    backgroundColor: palette.surface,
+                    borderColor: palette.borderStrong,
                   },
                 ]}
               >
-                {!isRegenerateDisabled ? (
-                  <RefreshIcon size={15} color={palette.primaryText} />
-                ) : null}
+                <RefreshIcon size={15} color={palette.primaryText} />
                 <Text
                   style={[
                     styles.footerRegenText,
                     {
-                      color: isRegenerateDisabled
-                        ? palette.textSecondary
-                        : palette.primaryText,
+                      color: palette.primaryText,
                       fontSize: fs(13),
                     },
                   ]}
                 >
-                  {isRegenerateDisabled
-                    ? REGENERATE_LIMIT_REACHED_LABEL
-                    : 'Outras ideias'}
+                  Outras variações
                 </Text>
               </TouchableOpacity>
             </View>

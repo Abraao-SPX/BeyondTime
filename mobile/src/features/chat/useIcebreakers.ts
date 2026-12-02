@@ -9,7 +9,8 @@ export type IcebreakerStatus = 'idle' | 'loading' | 'ready' | 'fallback';
 
 export const MAX_REGENERATIONS_PER_HOUR = 5;
 export const REGENERATION_WINDOW_MS = 60 * 60 * 1000;
-export const REGENERATE_LIMIT_REACHED_LABEL = 'Por hoje é só. Escreva do seu jeito.';
+export const REGENERATE_LIMIT_REACHED_LABEL =
+  'Aguarde um pouco para gerar novas ideias ou escreva do seu jeito.';
 
 interface CachedIcebreakerEntry {
   status: 'ready' | 'fallback';
@@ -52,11 +53,11 @@ export interface IcebreakerResolution {
   source: 'LLM' | 'FALLBACK';
   suggestions: IcebreakerItem[];
   fromCache: boolean;
+  rateLimited: boolean;
 }
 
 /**
- * Lógica pura de carregamento + cache por sessão + fallback silencioso + limite de 5x/hora.
- * Exportada para testes unitários diretos em Vitest sem depender de DOM/RN.
+ * Lógica pura de carregamento + cache por sessão + fallback silencioso + trava real de 5x/hora.
  */
 export async function resolveIcebreakersForConnection(params: {
   connectionId: string;
@@ -75,9 +76,31 @@ export async function resolveIcebreakersForConnection(params: {
         source: cached.source,
         suggestions: cached.suggestions,
         fromCache: true,
+        rateLimited: false,
       };
     }
   } else {
+    // Valida limite de 5 regenerações/hora também na camada pura antes de chamar a API
+    if (getRecentRegenerationCount(connectionId, now) >= MAX_REGENERATIONS_PER_HOUR) {
+      const cached = sessionCacheByConnection.get(connectionId);
+      if (cached && cached.suggestions.length > 0) {
+        return {
+          status: cached.status,
+          source: cached.source,
+          suggestions: cached.suggestions,
+          fromCache: true,
+          rateLimited: true,
+        };
+      }
+      const fallbackSuggestions = pickLocalFallbackIcebreakers(0);
+      return {
+        status: 'fallback',
+        source: 'FALLBACK',
+        suggestions: fallbackSuggestions,
+        fromCache: false,
+        rateLimited: true,
+      };
+    }
     recordRegeneration(connectionId, now);
   }
 
@@ -97,6 +120,7 @@ export async function resolveIcebreakersForConnection(params: {
       source: 'FALLBACK',
       suggestions: fallbackSuggestions,
       fromCache: false,
+      rateLimited: false,
     };
   }
 
@@ -118,6 +142,7 @@ export async function resolveIcebreakersForConnection(params: {
         source: result.source,
         suggestions: topThree,
         fromCache: false,
+        rateLimited: false,
       };
     }
   } catch {
@@ -136,6 +161,7 @@ export async function resolveIcebreakersForConnection(params: {
     source: 'FALLBACK',
     suggestions: fallbackSuggestions,
     fromCache: false,
+    rateLimited: false,
   };
 }
 
@@ -184,6 +210,10 @@ export function useIcebreakers({
 
   const mountedRef = useRef(true);
   const requestSeqRef = useRef(0);
+  // Estabiliza referência do fetcher para não re-disparar efeito em auto-refresh 401
+  const fetcherRef = useRef<IcebreakerFetcher | null | undefined>(fetcher);
+  fetcherRef.current = fetcher;
+  const hasFetcher = Boolean(fetcher);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -214,7 +244,7 @@ export function useIcebreakers({
     void resolveIcebreakersForConnection({
       connectionId,
       targetUserId,
-      fetcher,
+      fetcher: fetcherRef.current,
       forceRefresh: false,
     }).then((res) => {
       if (!mountedRef.current || requestSeqRef.current !== seq) return;
@@ -222,7 +252,7 @@ export function useIcebreakers({
       setSuggestions(res.suggestions);
       setSource(res.source);
     });
-  }, [connectionId, targetUserId, isEmptyConversation, fetcher]);
+  }, [connectionId, targetUserId, isEmptyConversation, hasFetcher]);
 
   const regenerate = useCallback(async () => {
     if (!isEmptyConversation || status === 'loading') return;
@@ -238,7 +268,7 @@ export function useIcebreakers({
     const res = await resolveIcebreakersForConnection({
       connectionId,
       targetUserId,
-      fetcher,
+      fetcher: fetcherRef.current,
       forceRefresh: true,
     });
 
@@ -247,7 +277,7 @@ export function useIcebreakers({
     setSuggestions(res.suggestions);
     setSource(res.source);
     setRegenerationsUsed(getRecentRegenerationCount(connectionId));
-  }, [connectionId, targetUserId, isEmptyConversation, fetcher, status]);
+  }, [connectionId, targetUserId, isEmptyConversation, status]);
 
   return {
     status,
