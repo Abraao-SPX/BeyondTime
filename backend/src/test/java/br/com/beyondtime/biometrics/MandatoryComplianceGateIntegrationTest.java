@@ -33,6 +33,7 @@ import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -291,6 +292,28 @@ class MandatoryComplianceGateIntegrationTest {
                 "quase50-" + almost50UserId + "@beyondtime.test",
                 LocalDate.now(AgeValidator.SERGIPE_ZONE).minusYears(50).plusDays(1)
         )).isInstanceOf(DataIntegrityViolationException.class);
+
+        // Regressão de virada de dia UTC vs Sergipe (UTC-3):
+        // Em 2026-12-03T00:43:05Z ainda é 2026-12-02 21:43:05 em America/Maceio -> nascido em 1976-12-03 ainda tem 49 anos
+        OffsetDateTime utcNextDaySergipePrevDay = OffsetDateTime.parse("2026-12-03T00:43:05Z");
+        UUID utcBoundaryBlockedUserId = UUID.randomUUID();
+        assertThatThrownBy(() -> jdbcTemplate.update(
+                "INSERT INTO users (id, email, birth_date, role, status, created_at) VALUES (?, ?, ?, 'USER', 'ACTIVE', ?)",
+                utcBoundaryBlockedUserId,
+                "virada-utc-49-" + utcBoundaryBlockedUserId + "@beyondtime.test",
+                LocalDate.of(1976, 12, 3),
+                utcNextDaySergipePrevDay
+        )).isInstanceOf(DataIntegrityViolationException.class);
+
+        // Já nascido em 1976-12-02 tem 50 anos completos no mesmo instante (2026-12-02 21:43:05 em Sergipe)
+        UUID utcBoundaryAllowedUserId = UUID.randomUUID();
+        jdbcTemplate.update(
+                "INSERT INTO users (id, email, birth_date, role, status, created_at) VALUES (?, ?, ?, 'USER', 'ACTIVE', ?)",
+                utcBoundaryAllowedUserId,
+                "virada-utc-50-" + utcBoundaryAllowedUserId + "@beyondtime.test",
+                LocalDate.of(1976, 12, 2),
+                utcNextDaySergipePrevDay
+        );
 
         // Insere usuário 50+ válido e tenta inserir perfil com selo TRUE e status PENDING -> bloqueado por chk_profiles_verified_badge_consistency
         UUID validUserId = UUID.randomUUID();
