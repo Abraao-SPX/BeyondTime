@@ -1,6 +1,7 @@
 package br.com.beyondtime.telemetry.service;
 
 import br.com.beyondtime.auth.domain.User;
+import br.com.beyondtime.auth.domain.UserRole;
 import br.com.beyondtime.auth.repository.UserRepository;
 import br.com.beyondtime.shared.exception.BusinessException;
 import br.com.beyondtime.shared.util.XssSanitizer;
@@ -11,6 +12,8 @@ import br.com.beyondtime.telemetry.dto.SubmitSusEvaluationRequest;
 import br.com.beyondtime.telemetry.dto.SusEvaluationResponse;
 import br.com.beyondtime.telemetry.dto.SusFocusGroupSummaryResponse;
 import br.com.beyondtime.telemetry.repository.SusEvaluationRepository;
+import br.com.beyondtime.telemetry.repository.SusGradeCountProjection;
+import br.com.beyondtime.telemetry.repository.SusSummaryAggregateProjection;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -154,28 +157,43 @@ public class SusEvaluationService {
 
     @Transactional(readOnly = true)
     public SusFocusGroupSummaryResponse getFocusGroupSummary(UUID authenticatedUserId, String cohortFilter) {
-        requireActiveUser(authenticatedUserId);
+        User user = requireActiveUser(authenticatedUserId);
+        if (user.getRole() != UserRole.ADMIN && user.getRole() != UserRole.MODERATOR) {
+            throw new BusinessException(
+                    "FORBIDDEN",
+                    "Acesso restrito à equipe de administração/moderação para visualização do painel agregado do Grupo Focal.",
+                    HttpStatus.FORBIDDEN
+            );
+        }
 
         String normalizedCohort = (cohortFilter != null && !cohortFilter.isBlank())
-                ? XssSanitizer.sanitizeSingleLine(cohortFilter)
+                ? XssSanitizer.sanitizeSingleLine(cohortFilter).trim().toUpperCase(Locale.ROOT)
                 : null;
+        if (normalizedCohort != null && normalizedCohort.isBlank()) {
+            normalizedCohort = null;
+        }
 
-        List<SusEvaluation> evaluations = (normalizedCohort != null && !normalizedCohort.isBlank())
-                ? susEvaluationRepository.findByFocusGroupCohortIgnoreCaseOrderByCreatedAtDesc(normalizedCohort)
-                : susEvaluationRepository.findAllByOrderByCreatedAtDesc();
+        BigDecimal targetScore = SusScoreCalculator.FOCUS_GROUP_TARGET_SCORE;
+        SusSummaryAggregateProjection aggregate = (normalizedCohort != null)
+                ? susEvaluationRepository.aggregateSummaryByCohort(normalizedCohort, targetScore)
+                : susEvaluationRepository.aggregateSummaryAll(targetScore);
 
         Map<String, Long> gradeBreakdown = new LinkedHashMap<>();
         for (SusUsabilityGrade grade : SusUsabilityGrade.values()) {
             gradeBreakdown.put(grade.name(), 0L);
         }
 
-        if (evaluations.isEmpty()) {
+        long totalResponses = (aggregate != null && aggregate.getTotalResponses() != null)
+                ? aggregate.getTotalResponses()
+                : 0L;
+
+        if (totalResponses == 0L) {
             return new SusFocusGroupSummaryResponse(
                     0L,
                     BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP),
                     BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP),
                     BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP),
-                    SusScoreCalculator.FOCUS_GROUP_TARGET_SCORE,
+                    targetScore,
                     false,
                     BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP),
                     normalizedCohort,
@@ -184,64 +202,59 @@ public class SusEvaluationService {
             );
         }
 
-        BigDecimal sum = BigDecimal.ZERO;
-        BigDecimal min = null;
-        BigDecimal max = null;
-        long aboveTargetCount = 0;
-        long[] qSums = new long[10];
-
-        for (SusEvaluation eval : evaluations) {
-            BigDecimal score = eval.getSusScore();
-            sum = sum.add(score);
-            if (min == null || score.compareTo(min) < 0) {
-                min = score;
+        List<SusGradeCountProjection> gradeCounts = (normalizedCohort != null)
+                ? susEvaluationRepository.countByGradeByCohort(normalizedCohort)
+                : susEvaluationRepository.countByGradeAll();
+        for (SusGradeCountProjection row : gradeCounts) {
+            if (row.getGrade() != null && row.getTotal() != null) {
+                gradeBreakdown.put(row.getGrade().name(), row.getTotal());
             }
-            if (max == null || score.compareTo(max) > 0) {
-                max = score;
-            }
-            if (SusScoreCalculator.meetsFocusGroupTarget(score)) {
-                aboveTargetCount++;
-            }
-            gradeBreakdown.merge(eval.getUsabilityGrade().name(), 1L, Long::sum);
-
-            qSums[0] += eval.getQ1();
-            qSums[1] += eval.getQ2();
-            qSums[2] += eval.getQ3();
-            qSums[3] += eval.getQ4();
-            qSums[4] += eval.getQ5();
-            qSums[5] += eval.getQ6();
-            qSums[6] += eval.getQ7();
-            qSums[7] += eval.getQ8();
-            qSums[8] += eval.getQ9();
-            qSums[9] += eval.getQ10();
         }
 
-        BigDecimal count = BigDecimal.valueOf(evaluations.size());
-        BigDecimal average = sum.divide(count, 2, RoundingMode.HALF_UP);
+        BigDecimal average = scaleDouble(aggregate.getAverageSusScore());
+        BigDecimal min = aggregate.getMinSusScore() != null
+                ? aggregate.getMinSusScore().setScale(2, RoundingMode.HALF_UP)
+                : BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+        BigDecimal max = aggregate.getMaxSusScore() != null
+                ? aggregate.getMaxSusScore().setScale(2, RoundingMode.HALF_UP)
+                : BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+        long aboveTargetCount = aggregate.getAboveTargetCount() != null ? aggregate.getAboveTargetCount() : 0L;
+
         BigDecimal percentageAboveTarget = BigDecimal.valueOf(aboveTargetCount)
                 .multiply(BigDecimal.valueOf(100))
-                .divide(count, 2, RoundingMode.HALF_UP);
+                .divide(BigDecimal.valueOf(totalResponses), 2, RoundingMode.HALF_UP);
 
         Map<String, BigDecimal> averageByQuestion = new LinkedHashMap<>();
-        for (int i = 0; i < 10; i++) {
-            averageByQuestion.put(
-                    "q" + (i + 1),
-                    BigDecimal.valueOf(qSums[i]).divide(count, 2, RoundingMode.HALF_UP)
-            );
-        }
+        averageByQuestion.put("q1", scaleDouble(aggregate.getAvgQ1()));
+        averageByQuestion.put("q2", scaleDouble(aggregate.getAvgQ2()));
+        averageByQuestion.put("q3", scaleDouble(aggregate.getAvgQ3()));
+        averageByQuestion.put("q4", scaleDouble(aggregate.getAvgQ4()));
+        averageByQuestion.put("q5", scaleDouble(aggregate.getAvgQ5()));
+        averageByQuestion.put("q6", scaleDouble(aggregate.getAvgQ6()));
+        averageByQuestion.put("q7", scaleDouble(aggregate.getAvgQ7()));
+        averageByQuestion.put("q8", scaleDouble(aggregate.getAvgQ8()));
+        averageByQuestion.put("q9", scaleDouble(aggregate.getAvgQ9()));
+        averageByQuestion.put("q10", scaleDouble(aggregate.getAvgQ10()));
 
         return new SusFocusGroupSummaryResponse(
-                evaluations.size(),
+                totalResponses,
                 average,
-                min.setScale(2, RoundingMode.HALF_UP),
-                max.setScale(2, RoundingMode.HALF_UP),
-                SusScoreCalculator.FOCUS_GROUP_TARGET_SCORE,
+                min,
+                max,
+                targetScore,
                 SusScoreCalculator.meetsFocusGroupTarget(average),
                 percentageAboveTarget,
                 normalizedCohort,
                 gradeBreakdown,
                 averageByQuestion
         );
+    }
+
+    private BigDecimal scaleDouble(Double value) {
+        if (value == null || !Double.isFinite(value)) {
+            return BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+        }
+        return BigDecimal.valueOf(value).setScale(2, RoundingMode.HALF_UP);
     }
 
     private User requireActiveUser(UUID userId) {

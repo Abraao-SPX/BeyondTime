@@ -2,6 +2,7 @@ package br.com.beyondtime.telemetry;
 
 import br.com.beyondtime.auth.dto.AuthResponse;
 import br.com.beyondtime.auth.dto.DeleteAccountRequest;
+import br.com.beyondtime.auth.dto.LoginRequest;
 import br.com.beyondtime.auth.dto.RegisterRequest;
 import br.com.beyondtime.shared.security.LoginRateLimitFilter;
 import br.com.beyondtime.shared.util.AgeValidator;
@@ -10,6 +11,8 @@ import br.com.beyondtime.telemetry.domain.SusPlatform;
 import br.com.beyondtime.telemetry.dto.SubmitSusEvaluationRequest;
 import br.com.beyondtime.telemetry.repository.SusEvaluationRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -17,6 +20,7 @@ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMock
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.transaction.annotation.Transactional;
@@ -51,6 +55,12 @@ class SusEvaluationControllerIntegrationTest {
 
     @Autowired
     private LoginRateLimitFilter loginRateLimitFilter;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
+    @PersistenceContext
+    private EntityManager entityManager;
 
     @BeforeEach
     void resetRateLimit() {
@@ -129,10 +139,19 @@ class SusEvaluationControllerIntegrationTest {
                 .andExpect(jsonPath("$", hasSize(1)))
                 .andExpect(jsonPath("$[0].susScore", closeTo(95.0, 0.01)));
 
-        // Consulta resumo agregado do Grupo Focal 50+ (média = (95 + 87.5) / 2 = 91.25 > 85)
+        // Usuário comum (ROLE_USER) NÃO pode consultar o painel agregado /summary -> 403 Forbidden
         mockMvc.perform(get("/api/v1/telemetry/sus/summary")
                         .param("cohort", "GRUPO_FOCAL_ARACAJU_T1")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + userA.accessToken()))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code", is("FORBIDDEN")));
+
+        // Administrador (ROLE_ADMIN) acessa resumo agregado em SQL do Grupo Focal 50+ (média = (95 + 87.5) / 2 = 91.25 >= 85)
+        AuthResponse admin = registerPrivilegedUser("sus.admin@beyondtime.com.br", "79995010099", "SenhaAdmin2026!", "ADMIN");
+
+        mockMvc.perform(get("/api/v1/telemetry/sus/summary")
+                        .param("cohort", "GRUPO_FOCAL_ARACAJU_T1")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + admin.accessToken()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.totalResponses", is(2)))
                 .andExpect(jsonPath("$.averageSusScore", closeTo(91.25, 0.01)))
@@ -142,7 +161,15 @@ class SusEvaluationControllerIntegrationTest {
                 .andExpect(jsonPath("$.meetsTargetAbove85", is(true)))
                 .andExpect(jsonPath("$.percentageAboveTarget", closeTo(100.0, 0.01)))
                 .andExpect(jsonPath("$.gradeBreakdown.EXCELENTE", is(2)))
-                .andExpect(jsonPath("$.averageByQuestion.q1", closeTo(5.0, 0.01)));
+                .andExpect(jsonPath("$.averageByQuestion.q1", closeTo(5.0, 0.01)))
+                .andExpect(jsonPath("$.averageByQuestion.q2", closeTo(1.5, 0.01)));
+
+        // Consulta global em SQL (sem filtro de cohort) também funciona para ADMIN
+        mockMvc.perform(get("/api/v1/telemetry/sus/summary")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + admin.accessToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalResponses", is(2)))
+                .andExpect(jsonPath("$.averageSusScore", closeTo(91.25, 0.01)));
     }
 
     @Test
@@ -194,10 +221,12 @@ class SusEvaluationControllerIntegrationTest {
                 .andExpect(jsonPath("$.usabilityGrade", is("BOM")))
                 .andExpect(jsonPath("$.meetsTargetAbove85", is(false)));
 
-        // Cohort inexistente retorna resumo zerado sem erro
+        // Cohort inexistente retorna resumo zerado sem erro para MODERATOR
+        AuthResponse moderator = registerPrivilegedUser("sus.moderator@beyondtime.com.br", "79995010098", "SenhaMod2026!", "MODERATOR");
+
         mockMvc.perform(get("/api/v1/telemetry/sus/summary")
                         .param("cohort", "TURMA_INEXISTENTE_2026")
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + user.accessToken()))
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + moderator.accessToken()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.totalResponses", is(0)))
                 .andExpect(jsonPath("$.averageSusScore", closeTo(0.0, 0.01)))
@@ -265,6 +294,19 @@ class SusEvaluationControllerIntegrationTest {
 
         // Garante que apenas 1 avaliação foi persistida para o usuário
         assertThat(susEvaluationRepository.findByUserIdOrderByCreatedAtDesc(user.userId())).hasSize(1);
+    }
+
+    private AuthResponse registerPrivilegedUser(String email, String phone, String password, String role) throws Exception {
+        AuthResponse created = registerUser(email, phone, password, 55);
+        entityManager.flush();
+        jdbcTemplate.update("UPDATE users SET role = ? WHERE id = ?", role, created.userId());
+        entityManager.clear();
+        MvcResult loginResult = mockMvc.perform(post("/api/v1/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(new LoginRequest(email, password))))
+                .andExpect(status().isOk())
+                .andReturn();
+        return objectMapper.readValue(loginResult.getResponse().getContentAsString(), AuthResponse.class);
     }
 
     private AuthResponse registerUser(String email, String phone, String password, int ageYears) throws Exception {

@@ -9,6 +9,7 @@ import br.com.beyondtime.telemetry.service.SusEvaluationService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -49,6 +50,7 @@ public class SusEvaluationController {
     }
 
     @GetMapping("/summary")
+    @PreAuthorize("hasAnyRole('ADMIN', 'MODERATOR')")
     public ResponseEntity<SusFocusGroupSummaryResponse> getFocusGroupSummary(
             @AuthenticationPrincipal AuthenticatedUser currentUser,
             @RequestParam(name = "cohort", required = false) String cohort) {

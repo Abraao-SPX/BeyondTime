@@ -126,6 +126,9 @@ export function SusEvaluationSectionRF14({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submittedResult, setSubmittedResult] = useState<SusEvaluationResponse | null>(null);
 
+  const canViewFocusGroupSummary =
+    authSession.role === 'ADMIN' || authSession.role === 'MODERATOR';
+
   const loadTelemetry = useCallback(async () => {
     if (isPreviewMode) {
       setSummary({
@@ -145,12 +148,23 @@ export function SusEvaluationSectionRF14({
     }
 
     try {
-      const [mine, focusSummary] = await Promise.all([
-        fetchMySusEvaluations(authSession),
-        fetchSusFocusGroupSummary(authSession),
-      ]);
+      const mine = await fetchMySusEvaluations(authSession);
       setMyEvaluations(mine);
-      setSummary(focusSummary);
+
+      if (canViewFocusGroupSummary) {
+        try {
+          const focusSummary = await fetchSusFocusGroupSummary(authSession);
+          setSummary(focusSummary);
+        } catch (summaryErr) {
+          if (!(summaryErr instanceof ApiError && summaryErr.status === 403)) {
+            throw summaryErr;
+          }
+          setSummary(null);
+        }
+      } else {
+        setSummary(null);
+      }
+
       setLoadError(null);
     } catch (err) {
       setLoadError(
@@ -159,7 +173,7 @@ export function SusEvaluationSectionRF14({
           : 'Não foi possível carregar o resumo de avaliações SUS agora.'
       );
     }
-  }, [authSession, isPreviewMode]);
+  }, [authSession, canViewFocusGroupSummary, isPreviewMode]);
 
   useEffect(() => {
     void loadTelemetry();
