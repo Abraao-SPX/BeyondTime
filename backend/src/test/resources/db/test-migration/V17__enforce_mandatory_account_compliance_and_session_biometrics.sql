@@ -37,10 +37,11 @@ UPDATE profiles
  WHERE verified_badge_50plus = TRUE
    AND (verification_status <> 'VERIFIED' OR verified_at IS NULL);
 
--- Comparação exata de aniversário (50 anos completos na data de criação em UTC-3 / Sergipe)
+-- Comparação exata de aniversário (50 anos completos na data de criação em America/Maceio / UTC-3)
+-- Usa FORMATDATETIME no H2 porque CAST(tstz AT TIME ZONE '-03:00' AS DATE) no H2 2.x converte para o fuso da JVM (UTC no CI).
 ALTER TABLE users
     ADD CONSTRAINT chk_users_min_age_50
-    CHECK (birth_date <= DATEADD('YEAR', -50, CAST(created_at AT TIME ZONE '-03:00' AS DATE)));
+    CHECK (birth_date <= DATEADD('YEAR', -50, CAST(FORMATDATETIME(created_at, 'yyyy-MM-dd', 'en', 'America/Maceio') AS DATE)));
 
 ALTER TABLE profiles
     ADD CONSTRAINT chk_profiles_verified_badge_consistency
