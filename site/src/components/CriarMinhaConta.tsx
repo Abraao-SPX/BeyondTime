@@ -3,6 +3,7 @@ import type { FormEvent } from 'react';
 import {
   ApiError,
   loginWithSocial,
+  markSessionBiometricVerified,
   registerAccount,
   resolveApiAssetUrl,
   uploadMyAvatar,
@@ -10,9 +11,12 @@ import {
   type ServerProfile,
 } from '../services/apiClient';
 import {
-  authenticateWithFirebasePopup,
+  authenticateMobileBridgeWithPopup,
+  authenticateWithFirebaseSocial,
   getFreshFirebaseIdToken,
   signOutFirebaseSilently,
+  type FirebaseRedirectOutcome,
+  type FirebaseSocialAuthResult,
 } from '../services/firebaseClient';
 import { saveUserProfile } from '../services/profileStorage';
 import type {
@@ -54,11 +58,31 @@ interface CriarMinhaContaProps {
   onCancelEdit?: () => void;
   prefill?: { goal?: ConnectionGoal; city?: string } | null;
   onDirtyChange?: (isDirty: boolean) => void;
+  pendingSocialRedirect?: FirebaseRedirectOutcome | null;
+  onConsumeSocialRedirect?: () => void;
 }
 
 function toIsoBirthDate(brDate: string): string {
   const [day, month, year] = brDate.trim().split('/');
   return `${year}-${month}-${day}`;
+}
+
+function mapSocialBackendError(err: ApiError, provider?: SocialProvider | null): string {
+  const providerLabel = provider || 'conta social';
+  switch (err.code) {
+    case 'LOCAL_ACCOUNT_EXISTS_LINK_REQUIRED':
+      return 'Já existe uma conta cadastrada com este e-mail e senha. Vá em "Entrar" e acesse usando seu e-mail e senha.';
+    case 'ACCOUNT_EXISTS_WITH_DIFFERENT_PROVIDER':
+      return 'Já existe uma conta cadastrada com este e-mail usando outro método de login (como Google ou Facebook). Tente entrar com o mesmo método que você usou anteriormente.';
+    case 'SOCIAL_EMAIL_REQUIRED':
+      return `Não foi possível obter o e-mail da sua conta ${providerLabel}. Libere a permissão de e-mail ao tentar novamente ou cadastre-se com e-mail e senha.`;
+    case 'SOCIAL_AUTH_NOT_CONFIGURED':
+      return 'O acesso com conta social está temporariamente indisponível no servidor. Você pode criar sua conta normalmente usando seu e-mail.';
+    case 'INVALID_FIREBASE_TOKEN':
+      return `Sua conexão temporária com ${providerLabel} expirou. Toque no botão abaixo para reconectar sem perder seus dados preenchidos.`;
+    default:
+      return err.message;
+  }
 }
 
 function normalizeGoal(goal?: string | null): ConnectionGoal {
@@ -122,6 +146,8 @@ export function CriarMinhaConta({
   onCancelEdit,
   prefill = null,
   onDirtyChange,
+  pendingSocialRedirect = null,
+  onConsumeSocialRedirect,
 }: CriarMinhaContaProps) {
   // SEC-ALTA-08: Se o usuário já estiver autenticado (recuperação de perfil órfão 404 ou edição),
   // inicia diretamente na etapa 2 (Dados Pessoais) sem forçar re-registro
@@ -172,14 +198,25 @@ export function CriarMinhaConta({
 
   const inputRef = useRef<HTMLInputElement>(null);
 
-  async function handleSocialSelect(provider: SocialProvider) {
+  // WEB-12: Destrava botões se o usuário voltar pelo botão Voltar do navegador mobile (bfcache)
+  useEffect(() => {
+    function handlePageShow(event: PageTransitionEvent) {
+      if (event.persisted) {
+        setIsSubmitting(false);
+        setFeedbackMessage(null);
+      }
+    }
+    window.addEventListener('pageshow', handlePageShow);
+    return () => window.removeEventListener('pageshow', handlePageShow);
+  }, []);
+
+  async function completeSocialAuth(authResult: FirebaseSocialAuthResult) {
+    const provider = authResult.provider;
     setStep1Error(null);
-    setFeedbackMessage(`Conectando com ${provider}...`);
+    setFeedbackMessage(`Concluindo conexão com ${provider}...`);
     setIsSubmitting(true);
 
     try {
-      const authResult = await authenticateWithFirebasePopup(provider);
-
       if (authResult.email) {
         onContactChange(authResult.email);
       }
@@ -222,23 +259,55 @@ export function CriarMinhaConta({
         }
         await signOutFirebaseSilently();
         if (apiErr instanceof ApiError) {
-          setStep1Error(apiErr.message);
+          setStep1Error(mapSocialBackendError(apiErr, provider));
         } else {
           setStep1Error(`Não foi possível autenticar com ${provider}. Tente novamente.`);
         }
         setFeedbackMessage(null);
       }
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!pendingSocialRedirect || pendingSocialRedirect.sourceView !== 'register') {
+      return;
+    }
+    onConsumeSocialRedirect?.();
+    if (pendingSocialRedirect.status === 'error') {
+      setStep1Error(pendingSocialRedirect.message);
+      setFeedbackMessage(null);
+      return;
+    }
+    void completeSocialAuth(pendingSocialRedirect.result);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingSocialRedirect]);
+
+  async function handleSocialSelect(provider: SocialProvider) {
+    setStep1Error(null);
+    setFeedbackMessage(`Conectando com ${provider}...`);
+    setIsSubmitting(true);
+
+    try {
+      const authResult = await authenticateWithFirebaseSocial(provider, 'register');
+      if (!authResult) {
+        // Navegador mobile iniciou signInWithRedirect e vai redirecionar a página
+        setFeedbackMessage(`Redirecionando para o ${provider}...`);
+        return;
+      }
+      await completeSocialAuth(authResult);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : `Erro ao conectar com ${provider}. Tente novamente.`;
       setStep1Error(msg);
       setFeedbackMessage(null);
-    } finally {
       setIsSubmitting(false);
     }
   }
 
   function handleStep1Submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (isSubmitting) return;
     if (containsDangerousXss(contact)) {
       setStep1Error('Scripts ou tags HTML não são permitidos no campo de e-mail.');
       inputRef.current?.focus();
@@ -250,6 +319,10 @@ export function CriarMinhaConta({
       inputRef.current?.focus();
       return;
     }
+    // WEB-09: Ao optar por cadastro via e-mail na Etapa 1, limpa qualquer token/sessão social residual
+    setSocialIdToken(null);
+    setSocialProvider(null);
+    void signOutFirebaseSilently();
     setStep1Error(null);
     setFormData((prev) => ({ ...prev, contact: trimmed }));
     setStep(2);
@@ -267,17 +340,19 @@ export function CriarMinhaConta({
     });
   }
 
-  async function handleCompleteOnboarding() {
-    if (isSubmitting) return;
+  async function executeCompleteOnboarding(overrideSocialToken?: string) {
     setSubmitError(null);
     setSubmitErrorCode(null);
     setIsSubmitting(true);
     try {
       const isoBirthDate = toIsoBirthDate(formData.birthDate);
       let session = createdSession;
+      const activeSocialToken = overrideSocialToken ?? socialIdToken;
       if (!session) {
-        if (socialIdToken) {
-          const freshToken = await getFreshFirebaseIdToken(socialIdToken);
+        if (activeSocialToken) {
+          const freshToken = overrideSocialToken
+            ? overrideSocialToken
+            : await getFreshFirebaseIdToken(activeSocialToken);
           session = await loginWithSocial(freshToken, isoBirthDate, socialProvider || undefined);
           await signOutFirebaseSilently();
         } else {
@@ -342,13 +417,40 @@ export function CriarMinhaConta({
       setIsCompleted(true);
     } catch (err) {
       if (err instanceof ApiError) {
-        setSubmitError(err.message);
+        setSubmitError(mapSocialBackendError(err, socialProvider));
         setSubmitErrorCode(err.code ?? (err.status === 409 ? 'EMAIL_ALREADY_REGISTERED' : null));
       } else {
         setSubmitError('Não foi possível concluir seu cadastro no servidor. Tente novamente.');
         setSubmitErrorCode(null);
       }
     } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function handleCompleteOnboarding() {
+    if (isSubmitting) return;
+    await executeCompleteOnboarding();
+  }
+
+  // WEB-09: Renova o token do Firebase diretamente na Etapa 7 sem perder nenhum dado preenchido
+  async function handleReconnectSocialOnStep7() {
+    if (!socialProvider || isSubmitting) return;
+    setSubmitError(null);
+    setSubmitErrorCode(null);
+    setIsSubmitting(true);
+    try {
+      const authResult = await authenticateMobileBridgeWithPopup(socialProvider);
+      setSocialIdToken(authResult.idToken);
+      setFeedbackMessage(`Conexão com ${socialProvider} renovada! Finalizando seu cadastro...`);
+      await executeCompleteOnboarding(authResult.idToken);
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : `Não foi possível reconectar com ${socialProvider}. Tente novamente.`;
+      setSubmitError(msg);
+      setSubmitErrorCode('INVALID_FIREBASE_TOKEN');
       setIsSubmitting(false);
     }
   }
@@ -439,8 +541,13 @@ export function CriarMinhaConta({
               )}
             </div>
 
-            <button type="submit" className="btn btn--primary">
-              Continuar
+            <button
+              type="submit"
+              className="btn btn--primary"
+              disabled={isSubmitting}
+              aria-busy={isSubmitting}
+            >
+              {isSubmitting ? 'Conectando...' : 'Continuar'}
             </button>
           </form>
 
@@ -513,13 +620,22 @@ export function CriarMinhaConta({
         />
       )}
 
-      {step === 7 && (
+      {step === 7 && (() => {
+        const isActualSocialAccount =
+          Boolean(socialIdToken) ||
+          existingSession?.authProvider === 'google' ||
+          existingSession?.authProvider === 'facebook' ||
+          existingSession?.authProvider === 'social';
+        const skipPasswordFields = isActualSocialAccount || Boolean(existingSession);
+
+        return (
         <>
           <Step7SenhaLgpd
             formData={formData}
             isCompleted={isCompleted}
             isSubmitting={isSubmitting}
-            isSocialAccount={Boolean(socialIdToken) || Boolean(existingSession)}
+            isSocialAccount={isActualSocialAccount}
+            skipPasswordFields={skipPasswordFields}
             isEditMode={isEditMode}
             socialProvider={socialProvider}
             authSession={createdSession || existingSession}
@@ -554,7 +670,10 @@ export function CriarMinhaConta({
               }
               const finalSession = createdSession || existingSession;
               if (finalSession) {
-                onAuthSuccess({ ...finalSession });
+                const verifiedSession = isFaceVerified
+                  ? markSessionBiometricVerified(finalSession)
+                  : { ...finalSession };
+                onAuthSuccess(verifiedSession);
               }
             }}
           />
@@ -566,6 +685,21 @@ export function CriarMinhaConta({
           {submitError !== null && (
             <div role="alert" style={{ marginTop: '12px' }}>
               <p className="form-error">{submitError}</p>
+              {submitErrorCode === 'INVALID_FIREBASE_TOKEN' &&
+                socialProvider !== null &&
+                !createdSession && (
+                  <div className="action-stack action-stack--compact" style={{ marginTop: '12px' }}>
+                    <button
+                      type="button"
+                      className="btn btn--primary"
+                      style={{ minHeight: '48px' }}
+                      disabled={isSubmitting}
+                      onClick={() => void handleReconnectSocialOnStep7()}
+                    >
+                      Reconectar com {socialProvider} para finalizar
+                    </button>
+                  </div>
+                )}
               {submitErrorCode === 'EMAIL_ALREADY_REGISTERED' && !existingSession && (
                 <div className="action-stack action-stack--compact" style={{ marginTop: '12px' }}>
                   <button
@@ -591,7 +725,8 @@ export function CriarMinhaConta({
             </div>
           )}
         </>
-      )}
+        );
+      })()}
       </section>
     </div>
   );

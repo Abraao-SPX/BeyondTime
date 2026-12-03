@@ -72,7 +72,7 @@ export function bytesToBase64(bytes: Uint8Array): string {
 }
 
 export function base64ToBytes(base64: string): Uint8Array {
-  const binary = window.atob(base64);
+  const binary = globalThis.atob(base64);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) {
     bytes[i] = binary.charCodeAt(i);
@@ -273,6 +273,19 @@ export interface EnsureChatKeyPairOptions {
   customPassphrase?: string;
 }
 
+export function dataUrlToBytes(dataUrl: string): Uint8Array {
+  const commaIdx = dataUrl.indexOf(',');
+  if (commaIdx === -1) {
+    throw new Error('Data URL inválida para mídia do chat.');
+  }
+  const header = dataUrl.slice(0, commaIdx);
+  const payload = dataUrl.slice(commaIdx + 1);
+  if (/;base64$/i.test(header)) {
+    return base64ToBytes(payload);
+  }
+  return new TextEncoder().encode(decodeURIComponent(payload));
+}
+
 export async function ensureUserChatKeyPair(
   session: AuthSession,
   options?: EnsureChatKeyPairOptions
@@ -304,37 +317,46 @@ async function ensureUserChatKeyPairInternal(
     let hadUnrecoverableDivergence = false;
 
     if (rawStored) {
-      const parsed = JSON.parse(rawStored) as StoredKeyPairJson;
-      const privateKey = await window.crypto.subtle.importKey(
-        'jwk',
-        parsed.privateKeyJwk,
-        { name: 'ECDH', namedCurve: 'P-256' },
-        true,
-        ['deriveKey']
-      );
-      if (existingVault && isSamePublicKeyJwk(parsed.publicKeyJwk, existingVault.publicKeyJwk)) {
-        return {
-          publicKeyJwk: existingVault.publicKeyJwk,
-          privateKey,
-          keyVersion: existingVault.keyVersion || parsed.keyVersion || 1,
-        };
+      try {
+        const parsed = JSON.parse(rawStored) as StoredKeyPairJson;
+        const privateKey = await window.crypto.subtle.importKey(
+          'jwk',
+          parsed.privateKeyJwk,
+          { name: 'ECDH', namedCurve: 'P-256' },
+          true,
+          ['deriveKey']
+        );
+        if (existingVault && isSamePublicKeyJwk(parsed.publicKeyJwk, existingVault.publicKeyJwk)) {
+          return {
+            publicKeyJwk: existingVault.publicKeyJwk,
+            privateKey,
+            keyVersion: existingVault.keyVersion || parsed.keyVersion || 1,
+          };
+        }
+        if (!existingVault) {
+          // Publica chave já existente no servidor se ainda não estiver registrada
+          const wrapped = await wrapPrivateKeyJwk(session, parsed.privateKeyJwk, customPassphrase);
+          const saved = await upsertMyChatKeyVault(session, {
+            publicKeyJwk: JSON.stringify(parsed.publicKeyJwk),
+            ...wrapped,
+            keyAlgorithm: 'ECDH-P256',
+          });
+          return {
+            publicKeyJwk: saved.publicKeyJwk,
+            privateKey,
+            keyVersion: saved.keyVersion || 1,
+          };
+        }
+        // Chave local diverge do cofre vigente no servidor -> restaura o cofre do servidor abaixo
+        hadUnrecoverableDivergence = true;
+      } catch {
+        // Entrada local corrompida no sessionStorage: remove e tenta restaurar do servidor
+        try {
+          window.sessionStorage.removeItem(storageKey);
+        } catch {
+          // ignora erro de storage
+        }
       }
-      if (!existingVault) {
-        // Publica chave já existente no servidor se ainda não estiver registrada
-        const wrapped = await wrapPrivateKeyJwk(session, parsed.privateKeyJwk, customPassphrase);
-        const saved = await upsertMyChatKeyVault(session, {
-          publicKeyJwk: JSON.stringify(parsed.publicKeyJwk),
-          ...wrapped,
-          keyAlgorithm: 'ECDH-P256',
-        });
-        return {
-          publicKeyJwk: saved.publicKeyJwk,
-          privateKey,
-          keyVersion: saved.keyVersion || 1,
-        };
-      }
-      // Chave local diverge do cofre vigente no servidor -> restaura o cofre do servidor abaixo
-      hadUnrecoverableDivergence = true;
     }
 
     // Novo navegador ou divergência local/servidor: restaura o cofre existente sem sobrescrever
@@ -388,6 +410,9 @@ async function ensureUserChatKeyPairInternal(
           keyVersion,
         };
       }
+      // NUNCA sobrescreve um cofre já existente no servidor (ex.: protegido por PIN v3-zk)
+      // quando o desbloqueio automático falha; preserva o histórico para desbloqueio explícito.
+      return null;
     }
 
     // Gera novo par de chaves ECDH P-256 somente quando não há cofre restaurável
@@ -640,4 +665,93 @@ export async function decryptMediaBytes(
     }
   }
   return null;
+}
+
+
+/**
+ * SEC-CRIT-02 (Zero-Knowledge): Re-cifra o cofre E2EE com um PIN escolhido pelo titular.
+ * O servidor recebe apenas o ciphertext AES-GCM + salt/IV, nunca o PIN em texto claro.
+ */
+export async function protectChatVaultWithPin(
+  session: AuthSession,
+  pin: string
+): Promise<LocalChatKeyPair | null> {
+  const normalizedPin = pin.trim();
+  if (normalizedPin.length < 6) {
+    throw new Error('O PIN de segurança precisa ter pelo menos 6 caracteres.');
+  }
+  if (typeof window === 'undefined' || !window.crypto?.subtle) {
+    return null;
+  }
+
+  const storageKey = `${LOCAL_KEYPAIR_PREFIX}${session.userId}`;
+  let privateKeyJwk: JsonWebKey | null = null;
+  let publicKeyJwkObj: JsonWebKey | null = null;
+
+  const rawStored = readStoredKeyPair(storageKey);
+  if (rawStored) {
+    try {
+      const parsed = JSON.parse(rawStored) as StoredKeyPairJson;
+      privateKeyJwk = parsed.privateKeyJwk;
+      publicKeyJwkObj = parsed.publicKeyJwk;
+    } catch {
+      // tenta restaurar do servidor abaixo
+    }
+  }
+
+  if (!privateKeyJwk) {
+    const existingVault = await fetchMyChatKeyVault(session);
+    if (existingVault) {
+      const unwrapped = await tryUnwrapPrivateKeyJwk(session, existingVault, normalizedPin);
+      if (unwrapped) {
+        privateKeyJwk = unwrapped.privateKeyJwk;
+        publicKeyJwkObj = {
+          kty: 'EC',
+          crv: 'P-256',
+          x: unwrapped.privateKeyJwk.x,
+          y: unwrapped.privateKeyJwk.y,
+          ext: true,
+        };
+      }
+    }
+  }
+
+  if (!privateKeyJwk || !publicKeyJwkObj) {
+    return ensureUserChatKeyPair(session, { customPassphrase: normalizedPin });
+  }
+
+  const wrapped = await wrapPrivateKeyJwk(session, privateKeyJwk, normalizedPin);
+  const saved = await upsertMyChatKeyVault(session, {
+    publicKeyJwk: JSON.stringify(publicKeyJwkObj),
+    ...wrapped,
+    keyAlgorithm: 'ECDH-P256',
+  });
+
+  const privateKey = await window.crypto.subtle.importKey(
+    'jwk',
+    privateKeyJwk,
+    { name: 'ECDH', namedCurve: 'P-256' },
+    true,
+    ['deriveKey']
+  );
+
+  return {
+    publicKeyJwk: saved.publicKeyJwk,
+    privateKey,
+    keyVersion: saved.keyVersion || 1,
+  };
+}
+
+/**
+ * Restaura a chave privada E2EE a partir do cofre do servidor usando o PIN zero-knowledge.
+ */
+export async function unlockChatVaultWithPin(
+  session: AuthSession,
+  pin: string
+): Promise<LocalChatKeyPair | null> {
+  const normalizedPin = pin.trim();
+  if (normalizedPin.length < 6) {
+    throw new Error('Digite o PIN de segurança (mínimo de 6 caracteres).');
+  }
+  return ensureUserChatKeyPair(session, { customPassphrase: normalizedPin });
 }

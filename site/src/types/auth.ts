@@ -44,7 +44,9 @@ export interface AuthSession {
   email: string;
   role: string;
   authProvider?: 'email' | 'google' | 'facebook' | 'social';
+  hasPassword?: boolean;
   rememberMe?: boolean;
+  biometricSessionVerified?: boolean;
 }
 
 export interface SocialOnboardingDraft {

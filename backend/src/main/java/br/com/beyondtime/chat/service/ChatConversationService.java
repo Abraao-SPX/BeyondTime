@@ -27,10 +27,14 @@ import br.com.beyondtime.profile.service.AvatarService;
 import br.com.beyondtime.shared.exception.BusinessException;
 import br.com.beyondtime.shared.exception.ResourceNotFoundException;
 import br.com.beyondtime.shared.util.AgeValidator;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -66,6 +70,7 @@ public class ChatConversationService {
     private final ConnectionIntentRepository connectionIntentRepository;
     private final CityRepository cityRepository;
     private final AvatarService avatarService;
+    private final TransactionTemplate requiresNewTx;
 
     public ChatConversationService(
             ChatMatchRepository chatMatchRepository,
@@ -82,6 +87,42 @@ public class ChatConversationService {
             ConnectionIntentRepository connectionIntentRepository,
             CityRepository cityRepository,
             AvatarService avatarService) {
+        this(
+                chatMatchRepository,
+                conversationRepository,
+                encryptedMessageRepository,
+                userChatKeyRepository,
+                chatUserBlockRepository,
+                userRepository,
+                profileRepository,
+                profilePhotoRepository,
+                profileHobbyRepository,
+                hobbyRepository,
+                profileIntentRepository,
+                connectionIntentRepository,
+                cityRepository,
+                avatarService,
+                null
+        );
+    }
+
+    @Autowired
+    public ChatConversationService(
+            ChatMatchRepository chatMatchRepository,
+            ConversationRepository conversationRepository,
+            EncryptedMessageRepository encryptedMessageRepository,
+            UserChatKeyRepository userChatKeyRepository,
+            ChatUserBlockRepository chatUserBlockRepository,
+            UserRepository userRepository,
+            ProfileRepository profileRepository,
+            ProfilePhotoRepository profilePhotoRepository,
+            ProfileHobbyRepository profileHobbyRepository,
+            HobbyRepository hobbyRepository,
+            ProfileIntentRepository profileIntentRepository,
+            ConnectionIntentRepository connectionIntentRepository,
+            CityRepository cityRepository,
+            AvatarService avatarService,
+            PlatformTransactionManager transactionManager) {
         this.chatMatchRepository = chatMatchRepository;
         this.conversationRepository = conversationRepository;
         this.encryptedMessageRepository = encryptedMessageRepository;
@@ -96,6 +137,13 @@ public class ChatConversationService {
         this.connectionIntentRepository = connectionIntentRepository;
         this.cityRepository = cityRepository;
         this.avatarService = avatarService;
+        if (transactionManager != null) {
+            TransactionTemplate tpl = new TransactionTemplate(transactionManager);
+            tpl.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            this.requiresNewTx = tpl;
+        } else {
+            this.requiresNewTx = null;
+        }
     }
 
     @Transactional
@@ -141,15 +189,27 @@ public class ChatConversationService {
         }
 
         Conversation conversation = conversationRepository.findByMatchId(match.getId())
-                .orElseGet(() -> {
-                    try {
-                        return conversationRepository.saveAndFlush(new Conversation(match.getId()));
-                    } catch (DataIntegrityViolationException ex) {
-                        return conversationRepository.findByMatchId(match.getId()).orElseThrow(() -> ex);
-                    }
-                });
+                .orElseGet(() -> createConversationSafely(match.getId()));
 
         return buildSummary(currentUserId, match, conversation);
+    }
+
+    private Conversation createConversationSafely(UUID matchId) {
+        try {
+            if (requiresNewTx != null) {
+                Conversation created = requiresNewTx.execute(
+                        status -> conversationRepository.saveAndFlush(new Conversation(matchId))
+                );
+                if (created != null) {
+                    return created;
+                }
+            }
+            return conversationRepository.saveAndFlush(new Conversation(matchId));
+        } catch (DataIntegrityViolationException ex) {
+            // Como a tentativa de inserção rodou em REQUIRES_NEW, a transação principal do PostgreSQL
+            // permanece íntegra (sem SQLSTATE 25P02) e pode ler a conversa criada pela outra requisição.
+            return conversationRepository.findByMatchId(matchId).orElseThrow(() -> ex);
+        }
     }
 
     @Transactional(readOnly = true)
@@ -235,6 +295,16 @@ public class ChatConversationService {
             throw new BusinessException(
                     "CONVERSATION_INACTIVE",
                     "Esta conversa foi congelada ou encerrada.",
+                    HttpStatus.FORBIDDEN
+            );
+        }
+
+        boolean currentActive = userRepository.findById(currentUserId).map(User::isActive).orElse(false);
+        boolean otherActive = userRepository.findById(otherUserId).map(User::isActive).orElse(false);
+        if (!currentActive || !otherActive) {
+            throw new BusinessException(
+                    "CONVERSATION_INACTIVE",
+                    "Esta conversa não está disponível porque uma das contas está inativa ou foi excluída.",
                     HttpStatus.FORBIDDEN
             );
         }

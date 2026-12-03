@@ -19,12 +19,25 @@ import * as FileSystem from 'expo-file-system';
 import * as ImagePicker from 'expo-image-picker';
 import {
   CameraIcon,
+  CheckIcon,
   ChevronLeftIcon,
   CloseXIcon,
+  HeartIcon,
   MicIcon,
+  MoreHorizontalIcon,
   PlayIcon,
   SendIcon,
+  ShieldAlertIcon,
 } from '../components/Icons';
+import { IcebreakerCard } from '../features/chat/IcebreakerCard';
+import type { IcebreakerFetcher } from '../features/chat/icebreakerApi';
+import {
+  reconcileSelectionAfterManualEdit,
+  shouldShowIcebreakerCard,
+  type IcebreakerItem,
+} from '../features/chat/icebreakerFallback';
+import { useIcebreakers } from '../features/chat/useIcebreakers';
+import { getHobbyLabelById } from '../services/discoveryService';
 import { TOUCH_TARGET_MIN } from '../theme/theme';
 import { useTheme } from '../theme/ThemeContext';
 import type { ChatConversation, ChatMessage, SendMessageOptions } from '../types/social';
@@ -38,6 +51,8 @@ interface ChatThreadScreenProps {
     options?: SendMessageOptions
   ) => Promise<boolean> | boolean | void;
   onBlockContact?: (profileId: string, fullName: string) => void;
+  onReportContact?: (conversation: ChatConversation, suggestedRiskLabel?: string) => void;
+  icebreakerFetcher?: IcebreakerFetcher | null;
 }
 
 interface PendingPhotoSelection {
@@ -48,6 +63,7 @@ interface PendingPhotoSelection {
 
 const WAVEFORM_BARS = [10, 18, 13, 24, 16, 28, 14, 22, 18, 26, 15, 20, 12];
 const MAX_AUDIO_DURATION_SECONDS = 600;
+const BLOCK_CONFIRM_DELAY_SECONDS = 3;
 
 function clampAudioDuration(seconds: number): number {
   if (!Number.isFinite(seconds) || seconds < 1) return 1;
@@ -85,12 +101,19 @@ export function ChatThreadScreen({
   onBackToList,
   onSendMessage,
   onBlockContact,
+  onReportContact,
+  icebreakerFetcher,
 }: ChatThreadScreenProps) {
   const { palette, isDark, fs } = useTheme();
   const [draft, setDraft] = useState('');
   const [isSending, setIsSending] = useState(false);
   const [imgError, setImgError] = useState(false);
   const [showBlockModal, setShowBlockModal] = useState(false);
+  const [showMoreMenu, setShowMoreMenu] = useState(false);
+  const [blockSecondsLeft, setBlockSecondsLeft] = useState(BLOCK_CONFIRM_DELAY_SECONDS);
+  const [dismissedAlertIds, setDismissedAlertIds] = useState<Record<string, boolean>>({});
+  const [selectedIcebreakerId, setSelectedIcebreakerId] = useState<string | null>(null);
+  const [selectedIcebreakerText, setSelectedIcebreakerText] = useState<string | null>(null);
 
   // Gravação e reprodução real de voz (expo-av, toque único sem precisar segurar)
   const [isRecording, setIsRecording] = useState(false);
@@ -103,11 +126,46 @@ export function ChatThreadScreen({
   const [pendingPhoto, setPendingPhoto] = useState<PendingPhotoSelection | null>(null);
 
   const scrollRef = useRef<ScrollView>(null);
+  const inputRef = useRef<TextInput>(null);
   const recordingRef = useRef<Audio.Recording | null>(null);
   const soundRef = useRef<Audio.Sound | null>(null);
   const handleSendAudioRef = useRef<() => Promise<void>>(async () => undefined);
 
   const firstName = conversation.fullName.split(' ')[0] || conversation.fullName;
+  const isEmptyConversation = conversation.messages.length === 0;
+
+  const {
+    status: icebreakerStatus,
+    suggestions: icebreakerSuggestions,
+    isRegenerateDisabled,
+    regenerate: handleRegenerateIcebreakers,
+  } = useIcebreakers({
+    connectionId: conversation.id,
+    targetUserId: conversation.profileId,
+    isEmptyConversation,
+    fetcher: icebreakerFetcher,
+  });
+
+  useEffect(() => {
+    setSelectedIcebreakerId(null);
+    setSelectedIcebreakerText(null);
+    setShowMoreMenu(false);
+  }, [conversation.id]);
+
+  const handleSelectIcebreaker = (item: IcebreakerItem) => {
+    setSelectedIcebreakerId(item.id);
+    setSelectedIcebreakerText(item.text);
+    setDraft(item.text);
+    inputRef.current?.focus();
+  };
+
+  const sharedHobbiesSummary =
+    conversation.sharedHobbyIds.length > 0
+      ? conversation.sharedHobbyIds
+          .slice(0, 3)
+          .map((id) => getHobbyLabelById(id))
+          .join(', ')
+      : 'boas conversas e momentos tranquilos';
 
   useEffect(() => {
     return () => {
@@ -137,6 +195,18 @@ export function ChatThreadScreen({
   }, [conversation.id, conversation.photoUrl]);
 
   useEffect(() => {
+    if (!showBlockModal) {
+      setBlockSecondsLeft(BLOCK_CONFIRM_DELAY_SECONDS);
+      return;
+    }
+    if (blockSecondsLeft <= 0) return;
+    const timer = setTimeout(() => {
+      setBlockSecondsLeft((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [showBlockModal, blockSecondsLeft]);
+
+  useEffect(() => {
     scrollRef.current?.scrollToEnd({ animated: true });
   }, [conversation.messages.length]);
 
@@ -162,6 +232,8 @@ export function ChatThreadScreen({
       const result = await onSendMessage(conversation.id, clean, { kind: 'text' });
       if (result !== false) {
         setDraft('');
+        setSelectedIcebreakerId(null);
+        setSelectedIcebreakerText(null);
       }
     } finally {
       setIsSending(false);
@@ -418,7 +490,7 @@ export function ChatThreadScreen({
       style={[styles.container, { backgroundColor: palette.background }]}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
-      {/* Topo da conversa: seta voltar + avatar + nome, idade e status verificado à esquerda */}
+      {/* Cabeçalho fiel ao frame Chat_Conversa_Individual */}
       <View
         style={[
           styles.header,
@@ -430,30 +502,47 @@ export function ChatThreadScreen({
           activeOpacity={0.75}
           accessibilityRole="button"
           accessibilityLabel="Voltar para Conversas"
-          style={styles.backIconBtn}
+          style={[
+            styles.headerCircleBtn,
+            { backgroundColor: palette.surface, borderColor: palette.border },
+          ]}
         >
-          <ChevronLeftIcon size={24} color={palette.textPrimary} />
+          <ChevronLeftIcon size={22} color={palette.textPrimary} />
         </TouchableOpacity>
 
         <View style={styles.contactBlock}>
-          {!imgError && conversation.photoUrl ? (
-            <Image
-              source={{ uri: conversation.photoUrl }}
-              style={styles.headerAvatar}
-              onError={() => setImgError(true)}
-            />
-          ) : (
-            <View
-              style={[
-                styles.headerAvatarFallback,
-                { backgroundColor: palette.primarySoft, borderColor: palette.border },
-              ]}
-            >
-              <Text style={[styles.initials, { color: palette.primaryText }]}>
-                {initials}
-              </Text>
-            </View>
-          )}
+          <View style={styles.headerAvatarWrap}>
+            {!imgError && conversation.photoUrl ? (
+              <Image
+                source={{ uri: conversation.photoUrl }}
+                style={styles.headerAvatar}
+                onError={() => setImgError(true)}
+              />
+            ) : (
+              <View
+                style={[
+                  styles.headerAvatarFallback,
+                  { backgroundColor: palette.primarySoft, borderColor: palette.border },
+                ]}
+              >
+                <Text style={[styles.initials, { color: palette.primaryText }]}>
+                  {initials}
+                </Text>
+              </View>
+            )}
+            {conversation.verified ? (
+              <View
+                accessibilityLabel="Perfil verificado"
+                style={[
+                  styles.avatarVerifiedBadge,
+                  { backgroundColor: palette.verifiedText, borderColor: palette.surface },
+                ]}
+              >
+                <CheckIcon size={11} color="#FFFFFF" />
+              </View>
+            ) : null}
+          </View>
+
           <View style={styles.contactTextCol}>
             <Text
               numberOfLines={1}
@@ -468,32 +557,44 @@ export function ChatThreadScreen({
               numberOfLines={1}
               style={[
                 styles.contactStatus,
-                { color: palette.verifiedText, fontSize: fs(14) },
+                {
+                  color: conversation.verified ? palette.verifiedText : palette.textSecondary,
+                  fontSize: fs(13),
+                },
               ]}
             >
               {conversation.verified
-                ? 'Verificado • ativo agora'
-                : `${conversation.city} • ativo agora`}
+                ? `Verificado · ${conversation.city}`
+                : conversation.city}
             </Text>
           </View>
         </View>
 
-        {onBlockContact && (
+        {(onBlockContact || onReportContact) ? (
           <TouchableOpacity
-            onPress={() => setShowBlockModal(true)}
+            onPress={() => setShowMoreMenu(true)}
             activeOpacity={0.75}
             accessibilityRole="button"
-            accessibilityLabel={`Bloquear ${conversation.fullName}`}
-            style={[styles.blockHeaderBtn, { borderColor: palette.border }]}
+            accessibilityLabel={`Opções de segurança para ${conversation.fullName}`}
+            style={[
+              styles.headerOptionsBtn,
+              { backgroundColor: palette.surface, borderColor: palette.border },
+            ]}
           >
-            <Text style={[styles.blockHeaderBtnText, { color: palette.textSecondary }]}>
-              Bloquear
+            <MoreHorizontalIcon size={18} color={palette.textPrimary} />
+            <Text
+              style={[
+                styles.headerOptionsBtnText,
+                { color: palette.textPrimary, fontSize: fs(13) },
+              ]}
+            >
+              Opções
             </Text>
           </TouchableOpacity>
-        )}
+        ) : null}
       </View>
 
-      {/* Faixa suave e discreta contra pedidos financeiros */}
+      {/* Faixa suave e discreta contra pedidos financeiros + atalho Denúncia Rápida RF-12 */}
       <View
         style={[
           styles.safetyBanner,
@@ -508,6 +609,27 @@ export function ChatThreadScreen({
         >
           Nunca envie dinheiro, códigos ou dados do banco.
         </Text>
+        {onReportContact ? (
+          <TouchableOpacity
+            onPress={() => onReportContact(conversation)}
+            activeOpacity={0.78}
+            accessibilityRole="button"
+            accessibilityLabel={`Denunciar ${conversation.fullName}`}
+            accessibilityHint="Abre a denúncia rápida com congelamento cautelar e bloqueio"
+            style={[
+              styles.reportSafetyBtn,
+              {
+                backgroundColor: palette.errorBg,
+                borderColor: palette.errorText,
+              },
+            ]}
+          >
+            <ShieldAlertIcon size={16} color={palette.errorText} />
+            <Text style={[styles.reportSafetyBtnText, { color: palette.errorText, fontSize: fs(13) }]}>
+              Denunciar
+            </Text>
+          </TouchableOpacity>
+        ) : null}
       </View>
 
       {/* Corpo das mensagens */}
@@ -518,15 +640,68 @@ export function ChatThreadScreen({
         showsVerticalScrollIndicator={false}
       >
         {conversation.messages.length === 0 ? (
-          <View style={styles.emptyHistoryBox}>
-            <Text
+          <View style={styles.emptyConversationWrap}>
+            {/* Cartão de conexão — frame Chat_Conversa_Individual */}
+            <View
               style={[
-                styles.emptyHistoryText,
-                { color: palette.textSecondary, fontSize: fs(16) },
+                styles.connectionCard,
+                {
+                  backgroundColor: palette.surface,
+                  borderColor: palette.border,
+                },
               ]}
             >
-              Comece uma conversa tranquila com {firstName} no seu tempo.
-            </Text>
+              <View style={styles.connectionHeaderRow}>
+                <View style={styles.connectionTitleWrap}>
+                  <HeartIcon size={18} color={palette.primaryText} filled />
+                  <Text
+                    style={[
+                      styles.connectionTitle,
+                      { color: palette.primaryText, fontSize: fs(15) },
+                    ]}
+                  >
+                    Vocês se conectaram!
+                  </Text>
+                </View>
+                <Text
+                  style={[
+                    styles.connectionSubtag,
+                    { color: palette.textMuted, fontSize: fs(13) },
+                  ]}
+                >
+                  No seu tempo
+                </Text>
+              </View>
+              <Text
+                style={[
+                  styles.connectionBody,
+                  { color: palette.textSecondary, fontSize: fs(14), lineHeight: fs(21) },
+                ]}
+              >
+                Vocês dois gostam de {sharedHobbiesSummary}. Sintam-se à vontade para puxar
+                assunto com calma.
+              </Text>
+            </View>
+
+            {/* Pílula centralizada "Hoje" */}
+            <View
+              style={[
+                styles.todayPill,
+                {
+                  backgroundColor: palette.surface,
+                  borderColor: palette.border,
+                },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.todayPillText,
+                  { color: palette.textSecondary, fontSize: fs(13) },
+                ]}
+              >
+                Hoje
+              </Text>
+            </View>
           </View>
         ) : (
           conversation.messages.map((msg) => {
@@ -662,6 +837,121 @@ export function ChatThreadScreen({
                         : `${msg.timestamp} • Enviada`
                       : msg.timestamp}
                 </Text>
+
+                {!isMe && msg.antifraudAlert && !dismissedAlertIds[msg.id] ? (
+                  <View
+                    accessibilityRole="alert"
+                    style={[
+                      styles.antifraudCard,
+                      {
+                        backgroundColor:
+                          msg.antifraudAlert.escalatedWarning ||
+                          msg.antifraudAlert.senderPreventivelySuspended
+                            ? palette.errorBg
+                            : safetyBannerBg,
+                        borderColor:
+                          msg.antifraudAlert.escalatedWarning ||
+                          msg.antifraudAlert.senderPreventivelySuspended
+                            ? palette.errorText
+                            : isDark
+                              ? '#8A6B2F'
+                              : '#D6A441',
+                      },
+                    ]}
+                  >
+                    <View style={styles.antifraudHeader}>
+                      <ShieldAlertIcon
+                        size={18}
+                        color={
+                          msg.antifraudAlert.escalatedWarning ||
+                          msg.antifraudAlert.senderPreventivelySuspended
+                            ? palette.errorText
+                            : safetyBannerText
+                        }
+                      />
+                      <Text
+                        style={[
+                          styles.antifraudTitle,
+                          {
+                            color:
+                              msg.antifraudAlert.escalatedWarning ||
+                              msg.antifraudAlert.senderPreventivelySuspended
+                                ? palette.errorText
+                                : safetyBannerText,
+                            fontSize: fs(15),
+                          },
+                        ]}
+                      >
+                        {msg.antifraudAlert.educationalTitle}
+                      </Text>
+                    </View>
+
+                    <Text
+                      style={[
+                        styles.antifraudBody,
+                        { color: palette.textPrimary, fontSize: fs(14) },
+                      ]}
+                    >
+                      {msg.antifraudAlert.educationalMessage}
+                    </Text>
+
+                    {msg.antifraudAlert.auditTicketCode ? (
+                      <Text
+                        style={[
+                          styles.antifraudMeta,
+                          { color: palette.textSecondary, fontSize: fs(13) },
+                        ]}
+                      >
+                        Protocolo de auditoria: {msg.antifraudAlert.auditTicketCode}
+                      </Text>
+                    ) : null}
+
+                    <View style={styles.antifraudActions}>
+                      <TouchableOpacity
+                        onPress={() =>
+                          setDismissedAlertIds((prev) => ({ ...prev, [msg.id]: true }))
+                        }
+                        activeOpacity={0.78}
+                        accessibilityRole="button"
+                        accessibilityLabel="Entendi o aviso de segurança"
+                        style={[
+                          styles.antifraudBtnOutline,
+                          {
+                            backgroundColor: palette.surface,
+                            borderColor: palette.borderStrong,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.antifraudBtnOutlineText,
+                            { color: palette.textPrimary, fontSize: fs(14) },
+                          ]}
+                        >
+                          Entendi
+                        </Text>
+                      </TouchableOpacity>
+
+                      {onReportContact ? (
+                        <TouchableOpacity
+                          onPress={() =>
+                            onReportContact(conversation, msg.antifraudAlert?.riskLabel)
+                          }
+                          activeOpacity={0.82}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Denunciar ${conversation.fullName} agora`}
+                          style={[styles.antifraudBtnDanger, { backgroundColor: '#8B1E28' }]}
+                        >
+                          <Text
+                            style={[styles.antifraudBtnDangerText, { fontSize: fs(14) }]}
+                          >
+                            Denunciar
+                          </Text>
+                        </TouchableOpacity>
+                      ) : null}
+                    </View>
+                  </View>
+                ) : null}
               </View>
             );
           })
@@ -817,6 +1107,22 @@ export function ChatThreadScreen({
         </View>
       ) : null}
 
+      {/* RF-10: Cartão "Ideias para iniciar a conversa" — visível apenas enquanto o chat estiver vazio */}
+      {shouldShowIcebreakerCard(conversation.messages.length, isRecording) ? (
+        <IcebreakerCard
+          status={icebreakerStatus}
+          suggestions={icebreakerSuggestions}
+          selectedId={selectedIcebreakerId}
+          isRegenerateDisabled={isRegenerateDisabled}
+          onSelectSuggestion={handleSelectIcebreaker}
+          onRegenerate={() => {
+            setSelectedIcebreakerId(null);
+            setSelectedIcebreakerText(null);
+            void handleRegenerateIcebreakers();
+          }}
+        />
+      ) : null}
+
       {/* Rodapé: Gravação de voz (sem precisar segurar) OU Caixa ampla + [Foto] [Áudio] [Enviar →] */}
       {isRecording ? (
         <View
@@ -885,6 +1191,26 @@ export function ChatThreadScreen({
             { backgroundColor: palette.surface, borderTopColor: palette.border },
           ]}
         >
+          <TouchableOpacity
+            onPress={() => setShowPhotoTray((prev) => !prev)}
+            activeOpacity={0.78}
+            accessibilityRole="button"
+            accessibilityLabel="Enviar foto"
+            accessibilityState={{ expanded: showPhotoTray }}
+            style={[
+              styles.composerCircleOutlineBtn,
+              {
+                backgroundColor: showPhotoTray ? palette.primarySoft : palette.surface,
+                borderColor: showPhotoTray ? palette.primary : palette.border,
+              },
+            ]}
+          >
+            <CameraIcon
+              size={22}
+              color={showPhotoTray ? palette.primaryText : palette.textSecondary}
+            />
+          </TouchableOpacity>
+
           <View
             style={[
               styles.inputPill,
@@ -895,61 +1221,135 @@ export function ChatThreadScreen({
             ]}
           >
             <TextInput
+              ref={inputRef}
               value={draft}
-              onChangeText={setDraft}
-              placeholder="Mensagem"
+              onChangeText={(text) => {
+                setDraft(text);
+                const reconciled = reconcileSelectionAfterManualEdit(
+                  selectedIcebreakerId,
+                  selectedIcebreakerText,
+                  text
+                );
+                if (reconciled.selectedId !== selectedIcebreakerId) {
+                  setSelectedIcebreakerId(reconciled.selectedId);
+                  setSelectedIcebreakerText(reconciled.selectedText);
+                }
+              }}
+              multiline
+              maxLength={1000}
+              placeholder="Inicie uma conversa..."
               placeholderTextColor={palette.textMuted}
-              returnKeyType="send"
-              onSubmitEditing={handleSendText}
               accessibilityLabel={`Escreva uma mensagem para ${firstName}`}
               style={[
                 styles.inputBox,
                 {
                   color: palette.textPrimary,
                   fontSize: fs(16),
+                  lineHeight: fs(22),
                 },
               ]}
             />
-
-            <TouchableOpacity
-              onPress={() => setShowPhotoTray((prev) => !prev)}
-              activeOpacity={0.75}
-              accessibilityRole="button"
-              accessibilityLabel="Enviar foto"
-              accessibilityState={{ expanded: showPhotoTray }}
-              style={styles.pillCameraBtn}
-            >
-              <CameraIcon
-                size={24}
-                color={showPhotoTray ? palette.primaryText : palette.textSecondary}
-              />
-            </TouchableOpacity>
           </View>
 
           <TouchableOpacity
-            onPress={draft.trim().length > 0 ? handleSendText : handleStartRecording}
+            onPress={handleStartRecording}
             activeOpacity={0.82}
             accessibilityRole="button"
-            accessibilityLabel={
-              draft.trim().length > 0 ? 'Enviar mensagem' : 'Gravar mensagem de voz'
-            }
-            accessibilityHint={
-              draft.trim().length > 0
-                ? 'Envia a mensagem digitada'
-                : 'Toque uma vez para gravar áudio sem precisar segurar'
-            }
+            accessibilityLabel="Gravar mensagem de voz"
+            accessibilityHint="Toque uma vez para gravar áudio sem precisar segurar"
             style={[
-              styles.circleActionBtn,
-              { backgroundColor: palette.primary },
+              styles.composerMicBtn,
+              { backgroundColor: palette.primarySoft },
             ]}
           >
-            {draft.trim().length > 0 ? (
-              <SendIcon size={22} color="#FFFFFF" />
-            ) : (
-              <MicIcon size={24} color="#FFFFFF" />
-            )}
+            <MicIcon size={22} color={palette.primaryText} />
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            onPress={handleSendText}
+            disabled={isSending || draft.trim().length === 0}
+            activeOpacity={0.82}
+            accessibilityRole="button"
+            accessibilityLabel="Enviar mensagem"
+            accessibilityState={{ disabled: isSending || draft.trim().length === 0 }}
+            style={[
+              styles.circleActionBtn,
+              {
+                backgroundColor: palette.primary,
+                opacity: isSending || draft.trim().length === 0 ? 0.55 : 1,
+              },
+            ]}
+          >
+            <SendIcon size={20} color={palette.textOnPrimary} />
           </TouchableOpacity>
         </View>
+      )}
+
+      {showMoreMenu && (
+        <Modal
+          visible={showMoreMenu}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setShowMoreMenu(false)}
+        >
+          <View style={styles.modalOverlay}>
+            <View
+              style={[
+                styles.blockModalBox,
+                { backgroundColor: palette.surface, borderColor: palette.border },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.blockModalTitle,
+                  { color: palette.textPrimary, fontSize: fs(19) },
+                ]}
+              >
+                Opções da conversa
+              </Text>
+              {onBlockContact ? (
+                <TouchableOpacity
+                  onPress={() => {
+                    setShowMoreMenu(false);
+                    setShowBlockModal(true);
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Bloquear ${conversation.fullName}`}
+                  style={[styles.moreMenuOptionBtn, { borderColor: palette.border }]}
+                >
+                  <Text style={{ color: palette.textPrimary, fontSize: fs(16), fontWeight: '600' }}>
+                    Bloquear {firstName}
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+              {onReportContact ? (
+                <TouchableOpacity
+                  onPress={() => {
+                    setShowMoreMenu(false);
+                    onReportContact(conversation);
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Denunciar ${conversation.fullName}`}
+                  style={[styles.moreMenuOptionBtn, { borderColor: palette.errorText }]}
+                >
+                  <Text style={{ color: palette.errorText, fontSize: fs(16), fontWeight: '700' }}>
+                    Denunciar {firstName}
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+              <TouchableOpacity
+                onPress={() => setShowMoreMenu(false)}
+                accessibilityRole="button"
+                accessibilityLabel="Fechar opções da conversa"
+                style={[styles.moreMenuOptionBtn, { borderColor: palette.border }]}
+              >
+                <Text style={{ color: palette.textSecondary, fontSize: fs(15), fontWeight: '600' }}>
+                  Fechar
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </Modal>
       )}
 
       {showBlockModal && (
@@ -994,15 +1394,34 @@ export function ChatThreadScreen({
 
                 <TouchableOpacity
                   onPress={() => {
+                    if (blockSecondsLeft > 0) return;
                     setShowBlockModal(false);
                     onBlockContact?.(conversation.profileId, conversation.fullName);
                   }}
-                  style={[styles.modalConfirmBlockBtn, { backgroundColor: '#8B1E28' }]}
+                  disabled={blockSecondsLeft > 0}
+                  style={[
+                    styles.modalConfirmBlockBtn,
+                    {
+                      backgroundColor:
+                        blockSecondsLeft > 0
+                          ? isDark
+                            ? '#563940'
+                            : '#C7A9B0'
+                          : '#8B1E28',
+                    },
+                  ]}
                   accessibilityRole="button"
-                  accessibilityLabel="Confirmar bloqueio"
+                  accessibilityState={{ disabled: blockSecondsLeft > 0 }}
+                  accessibilityLabel={
+                    blockSecondsLeft > 0
+                      ? `Aguarde ${blockSecondsLeft} segundos para confirmar bloqueio`
+                      : 'Confirmar bloqueio'
+                  }
                 >
                   <Text style={[styles.modalConfirmBlockBtnText, { fontSize: fs(15) }]}>
-                    Confirmar bloqueio
+                    {blockSecondsLeft > 0
+                      ? `Aguarde ${blockSecondsLeft}s...`
+                      : 'Confirmar bloqueio'}
                   </Text>
                 </TouchableOpacity>
               </View>
@@ -1067,13 +1486,87 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   safetyBanner: {
-    paddingHorizontal: 16,
-    paddingVertical: 10,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
     borderBottomWidth: 1,
   },
   safetyText: {
+    flex: 1,
+    minWidth: 180,
     fontWeight: '600',
     lineHeight: 20,
+  },
+  reportSafetyBtn: {
+    minHeight: TOUCH_TARGET_MIN,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 12,
+    borderWidth: 1.2,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  reportSafetyBtnText: {
+    fontWeight: '800',
+  },
+  antifraudCard: {
+    width: '92%',
+    borderRadius: 16,
+    borderWidth: 1.5,
+    padding: 14,
+    gap: 10,
+    marginTop: 4,
+  },
+  antifraudHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  antifraudTitle: {
+    flex: 1,
+    fontWeight: '800',
+    lineHeight: 21,
+  },
+  antifraudBody: {
+    lineHeight: 21,
+  },
+  antifraudMeta: {
+    fontWeight: '700',
+  },
+  antifraudActions: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 2,
+  },
+  antifraudBtnOutline: {
+    flex: 1,
+    minHeight: TOUCH_TARGET_MIN,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+  },
+  antifraudBtnOutlineText: {
+    fontWeight: '700',
+  },
+  antifraudBtnDanger: {
+    flex: 1,
+    minHeight: TOUCH_TARGET_MIN,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+  },
+  antifraudBtnDangerText: {
+    color: '#FFFFFF',
+    fontWeight: '800',
   },
   messagesContainer: {
     flexGrow: 1,
@@ -1230,7 +1723,7 @@ const styles = StyleSheet.create({
   },
   composerWrapper: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-end',
     borderTopWidth: 1.5,
     paddingHorizontal: 12,
     paddingVertical: 10,
@@ -1238,18 +1731,20 @@ const styles = StyleSheet.create({
   },
   inputPill: {
     flex: 1,
-    height: 54,
-    borderRadius: 27,
+    minHeight: TOUCH_TARGET_MIN,
+    maxHeight: 124,
+    borderRadius: 24,
     borderWidth: 1.5,
     flexDirection: 'row',
     alignItems: 'center',
-    paddingLeft: 18,
-    paddingRight: 4,
+    paddingHorizontal: 16,
+    paddingVertical: 6,
   },
   inputBox: {
     flex: 1,
-    height: 52,
-    paddingVertical: 0,
+    minHeight: 36,
+    maxHeight: 108,
+    paddingVertical: 4,
     textAlignVertical: 'center',
   },
   pillCameraBtn: {
@@ -1339,5 +1834,104 @@ const styles = StyleSheet.create({
   modalConfirmBlockBtnText: {
     color: '#FFFFFF',
     fontWeight: '700',
+  },
+  emptyConversationWrap: {
+    gap: 14,
+    paddingTop: 4,
+  },
+  connectionCard: {
+    borderRadius: 16,
+    borderWidth: 1.2,
+    padding: 16,
+    gap: 8,
+  },
+  connectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  connectionTitleWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 1,
+  },
+  connectionTitle: {
+    fontWeight: '700',
+  },
+  connectionSubtag: {
+    fontWeight: '500',
+  },
+  connectionBody: {
+    fontWeight: '400',
+  },
+  todayPill: {
+    alignSelf: 'center',
+    borderRadius: 999,
+    borderWidth: 1,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+  },
+  todayPillText: {
+    fontWeight: '600',
+  },
+  composerCircleOutlineBtn: {
+    width: TOUCH_TARGET_MIN,
+    height: TOUCH_TARGET_MIN,
+    borderRadius: TOUCH_TARGET_MIN / 2,
+    borderWidth: 1.2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  headerCircleBtn: {
+    width: TOUCH_TARGET_MIN,
+    height: TOUCH_TARGET_MIN,
+    borderRadius: TOUCH_TARGET_MIN / 2,
+    borderWidth: 1.2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  headerAvatarWrap: {
+    position: 'relative',
+  },
+  avatarVerifiedBadge: {
+    position: 'absolute',
+    right: -2,
+    bottom: -2,
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    borderWidth: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  headerOptionsBtn: {
+    minHeight: TOUCH_TARGET_MIN,
+    borderRadius: TOUCH_TARGET_MIN / 2,
+    borderWidth: 1.2,
+    paddingHorizontal: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  headerOptionsBtnText: {
+    fontWeight: '700',
+  },
+  moreMenuOptionBtn: {
+    minHeight: TOUCH_TARGET_MIN,
+    borderRadius: 12,
+    borderWidth: 1.2,
+    paddingHorizontal: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  composerMicBtn: {
+    width: TOUCH_TARGET_MIN,
+    height: TOUCH_TARGET_MIN,
+    borderRadius: TOUCH_TARGET_MIN / 2,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });

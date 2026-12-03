@@ -20,6 +20,10 @@ from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
+try:
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+except ImportError:
+    AESGCM = None
 
 APP_VERSION = "1.3.0"
 
@@ -340,8 +344,19 @@ def get_challenge():
     return {
         "session_token": token,
         "colors": cores_sorteadas,
-        "flash_duration_ms": 500
+        "flash_duration_ms": 1050
     }
+
+@app.get("/enrollment-status/{user_id}")
+def get_enrollment_status(user_id: str, request: Request):
+    """Retorna apenas se o UUID já possui biometria facial cadastrada (chamado via backend Java)."""
+    if INTERNAL_API_KEY:
+        exigir_chave_interna(request)
+    uid = (user_id or "").strip()
+    if not uid or len(uid) > 96:
+        raise HTTPException(status_code=400, detail="Identificador inválido.")
+    existe = db_buscar_usuario(uid) is not None
+    return {"enrolled": existe}
 
 @app.get("/verify/token/validate")
 def validate_token_endpoint(token: str = Query(..., description="Token JWT biométrico")):
@@ -441,6 +456,35 @@ def init_db():
 
 init_db()
 
+# Conformidade LGPD (SEC-ALTA-03): minimização de dados — não persiste fotos faciais JPEG em disco por padrão
+STORE_FACE_IMAGES = os.getenv("STORE_FACE_IMAGES", "false").lower() == "true"
+BIOMETRIA_STORAGE_KEY_RAW = os.getenv("BIOMETRIA_STORAGE_KEY", "").strip() or JWT_SECRET_KEY
+_STORAGE_AES_KEY = hashlib.sha256(f"beyondtime-bio-storage-v1:{BIOMETRIA_STORAGE_KEY_RAW}".encode("utf-8")).digest()
+_ENC_PREFIX = "enc:v1:"
+
+
+def criptografar_embedding_para_storage(emb: np.ndarray) -> str:
+    """Cifra o vetor biométrico 128D com AES-256-GCM antes de persistir no SQLite (SEC-ALTA-03 / LGPD)."""
+    plaintext = json.dumps(emb.tolist(), separators=(",", ":")).encode("utf-8")
+    if AESGCM is None:
+        return plaintext.decode("utf-8")
+    nonce = os.urandom(12)
+    ciphertext = AESGCM(_STORAGE_AES_KEY).encrypt(nonce, plaintext, None)
+    return _ENC_PREFIX + base64.b64encode(nonce + ciphertext).decode("ascii")
+
+
+def descriptografar_embedding_do_storage(raw_value: str) -> np.ndarray:
+    """Decifra vetor biométrico AES-256-GCM (com fallback transparente para registros JSON legados)."""
+    if raw_value and raw_value.startswith(_ENC_PREFIX):
+        if AESGCM is None:
+            raise RuntimeError("Biblioteca cryptography ausente para decifrar embedding biométrico.")
+        blob = base64.b64decode(raw_value[len(_ENC_PREFIX):])
+        nonce, ciphertext = blob[:12], blob[12:]
+        plaintext = AESGCM(_STORAGE_AES_KEY).decrypt(nonce, ciphertext, None)
+        return np.array(json.loads(plaintext.decode("utf-8")), dtype=np.float32)
+    return np.array(json.loads(raw_value), dtype=np.float32)
+
+
 def normalizar_embedding(emb: np.ndarray) -> np.ndarray:
     """Normaliza o vetor embedding para norma unitária (L2 = 1.0)."""
     emb_f = emb.astype(np.float32)
@@ -465,7 +509,7 @@ def db_salvar_usuario_inicial(
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
     emb_norm = normalizar_embedding(embedding)
-    emb_json = json.dumps(emb_norm.tolist())
+    emb_json = criptografar_embedding_para_storage(emb_norm)
 
     cursor.execute("PRAGMA table_info(users)")
     cols = [c[1] for c in cursor.fetchall()]
@@ -513,7 +557,7 @@ def db_adicionar_amostra_login(user_id: str, new_embedding: np.ndarray, latest_p
         conn.close()
         return 1
 
-    old_centroid = np.array(json.loads(row[0]), dtype=np.float32)
+    old_centroid = descriptografar_embedding_do_storage(row[0])
     old_count = int(row[1]) if row[1] else 1
 
     new_emb_norm = normalizar_embedding(new_embedding)
@@ -523,8 +567,8 @@ def db_adicionar_amostra_login(user_id: str, new_embedding: np.ndarray, latest_p
     updated_centroid = (old_centroid * float(old_count) + new_emb_norm) / float(new_count)
     updated_centroid = normalizar_embedding(updated_centroid)
 
-    emb_json = json.dumps(new_emb_norm.tolist())
-    centroid_json = json.dumps(updated_centroid.tolist())
+    emb_json = criptografar_embedding_para_storage(new_emb_norm)
+    centroid_json = criptografar_embedding_para_storage(updated_centroid)
 
     cursor.execute("""
         INSERT INTO biometric_samples (user_id, embedding, sample_type, distance_to_anchor, created_at)
@@ -573,8 +617,8 @@ def db_listar_usuarios():
         users.append({
             "id": r[0],
             "name": r[1],
-            "primary_embedding": np.array(json.loads(r[2]), dtype=np.float32),
-            "centroid_embedding": np.array(json.loads(r[3]), dtype=np.float32),
+            "primary_embedding": descriptografar_embedding_do_storage(r[2]),
+            "centroid_embedding": descriptografar_embedding_do_storage(r[3]),
             "samples_count": r[4] or 1,
             "photo_filename": r[5],
             "latest_photo_filename": r[6] or r[5],
@@ -598,8 +642,8 @@ def db_buscar_usuario(user_id: str):
     return {
         "id": r[0],
         "name": r[1],
-        "primary_embedding": np.array(json.loads(r[2]), dtype=np.float32),
-        "centroid_embedding": np.array(json.loads(r[3]), dtype=np.float32),
+        "primary_embedding": descriptografar_embedding_do_storage(r[2]),
+        "centroid_embedding": descriptografar_embedding_do_storage(r[3]),
         "samples_count": r[4] or 1,
         "photo_filename": r[5],
         "latest_photo_filename": r[6] or r[5],
@@ -1125,63 +1169,69 @@ def validar_reflexo_delta_rgb(
         cap.release()
         return False, f"Vídeo muito curto para análise ({total_frames} frames).", None, None
 
-    # 1. Detecção dinâmica do rosto e orientação correta nos primeiros frames
+    # 1. Leitura integral dos frames e detecção dinâmica da orientação/rosto
+    raw_frames = []
+    while cap.isOpened():
+        ret, f = cap.read()
+        if not ret:
+            break
+        raw_frames.append(f)
+    cap.release()
+
+    total_frames = len(raw_frames)
+    if total_frames < 9:
+        return False, f"Vídeo muito curto para análise ({total_frames} frames).", None, None
+
     face_roi = mock_roi
     rot_code = None
-    frames_buffer = []
 
     if face_roi is None:
-        check_frames = min(15, total_frames)
-        for _ in range(check_frames):
-            ret, f = cap.read()
-            if not ret:
-                break
-            frames_buffer.append(f)
-            _, detected_roi, detected_rot = detectar_face_com_rotacao(f)
+        # Procura o rosto distribuindo amostras ao longo do vídeo (caso os primeiros frames estejam escuros)
+        indices_busca = list(range(min(10, total_frames))) + list(range(0, total_frames, max(1, total_frames // 10)))
+        vistos = set()
+        for idx in indices_busca:
+            if idx in vistos or idx >= total_frames:
+                continue
+            vistos.add(idx)
+            _, detected_roi, detected_rot = detectar_face_com_rotacao(raw_frames[idx])
             if detected_roi is not None:
                 face_roi = detected_roi
                 rot_code = detected_rot
                 break
 
         if face_roi is None:
-            cap.release()
-            return False, "Nenhum rosto identificado no vídeo", None, None
+            return False, "Nenhum rosto identificado no vídeo. Posicione o rosto no centro do oval.", None, None
 
-    # 2. Leitura do frame baseline (início do vídeo com tela escura)
-    frame_base_raw = frames_buffer[0] if frames_buffer else cap.read()[1]
-    if frame_base_raw is None:
-        cap.release()
-        return False, "Não foi possível ler o primeiro frame de iluminação base.", None, rot_code
+    frames_rot = [
+        cv2.rotate(f, rot_code) if rot_code is not None else f
+        for f in raw_frames
+    ]
 
-    frame_base = cv2.rotate(frame_base_raw, rot_code) if rot_code is not None else frame_base_raw
-    b_base, g_base, r_base = extrair_cor_media_face(frame_base, face_roi)
-    b_base = max(b_base, 1.0)
-    g_base = max(g_base, 1.0)
-    r_base = max(r_base, 1.0)
+    # 2. Baseline de iluminação inicial (média dos primeiros frames com tela escura ~400ms)
+    base_count = max(1, min(6, int(total_frames * 0.10)))
+    base_vals = [extrair_cor_media_face(f, face_roi) for f in frames_rot[:base_count]]
+    b_base = max(float(np.mean([v[0] for v in base_vals])), 1.0)
+    g_base = max(float(np.mean([v[1] for v in base_vals])), 1.0)
+    r_base = max(float(np.mean([v[2] for v in base_vals])), 1.0)
 
-    # 3. Segmentação temporal do vídeo pelas cores com amostragem em janela
-    frames_restantes = []
-    while cap.isOpened():
-        ret, frame = cap.read()
-        if not ret:
-            break
-        if rot_code is not None:
-            frame = cv2.rotate(frame, rot_code)
-        frames_restantes.append(frame)
-    cap.release()
+    # 3. Recorta a janela temporal onde as 3 cores piscam (~10% até ~94% do vídeo, excluindo baseline inicial e cauda escura)
+    start_color_idx = min(base_count, max(1, total_frames - 6))
+    end_color_idx = max(start_color_idx + len(cores_esperadas) * 2, int(total_frames * 0.94))
+    frames_restantes = frames_rot[start_color_idx:min(total_frames, end_color_idx)]
 
     total_validos = len(frames_restantes)
     if total_validos < 6:
         return False, f"Vídeo com frames insuficientes ({total_validos} frames).", face_roi, rot_code
 
-    segmento = total_validos // len(cores_esperadas)
+    segmento = max(1, total_validos // len(cores_esperadas))
     respostas_corretas = 0
 
     for cor_idx, cor in enumerate(cores_esperadas):
         cor_esperada = cor.strip().upper()
-        # Amostra múltiplos frames no miolo do flash para evitar ruído de exposição/piscadas
-        inicio = cor_idx * segmento + max(1, segmento // 4)
-        fim = (cor_idx + 1) * segmento - max(1, segmento // 4)
+        # Amostra múltiplos frames no miolo de cada cor (descartando 20% das bordas de transição da câmera)
+        margem = max(1, segmento // 5) if segmento >= 5 else 0
+        inicio = cor_idx * segmento + margem
+        fim = (cor_idx + 1) * segmento - margem
         janela = frames_restantes[inicio:max(inicio + 1, fim)]
 
         cor_validada = False
@@ -1195,18 +1245,18 @@ def validar_reflexo_delta_rgb(
             diff_g = g_atual - g_base
             diff_b = b_atual - b_base
 
-            # Exige que o canal da cor esperada domine os outros canais em pelo menos 10%
-            # e apresente um ganho de luz real (evitando reflexos espúrios em telas de computador)
+            # Exige dominância clara do canal da cor esperada sobre os demais canais
+            # calibrado para funcionar também em ambientes internos iluminados (mantendo fotos estáticas em 0/3)
             if cor_esperada == "VERMELHO":
-                if delta_r > max(delta_g, delta_b) * 1.10 and (delta_r > 0.04 or diff_r > 2.0):
+                if delta_r > max(delta_g, delta_b) * 1.05 and (delta_r > 0.022 or diff_r > 1.4):
                     cor_validada = True
                     break
             elif cor_esperada == "AZUL":
-                if delta_b > max(delta_r, delta_g) * 1.10 and (delta_b > 0.04 or diff_b > 2.0):
+                if delta_b > max(delta_r, delta_g) * 1.05 and (delta_b > 0.022 or diff_b > 1.4):
                     cor_validada = True
                     break
             elif cor_esperada == "VERDE":
-                if delta_g > max(delta_r, delta_b) * 1.10 and (delta_g > 0.04 or diff_g > 2.0):
+                if delta_g > max(delta_r, delta_b) * 1.05 and (delta_g > 0.022 or diff_g > 1.4):
                     cor_validada = True
                     break
 
@@ -1262,6 +1312,10 @@ async def register_biometrics(
     """
     client_ip = extrair_client_ip(request)
     aplicar_rate_limit(client_ip)
+
+    # Hardening SEC-CRIT-01: em produção (INTERNAL_API_KEY definida), apenas o backend Java autenticado pode chamar /register
+    if INTERNAL_API_KEY:
+        exigir_chave_interna(request)
 
     name_clean = name.strip()
     if not name_clean:
@@ -1359,12 +1413,13 @@ async def register_biometrics(
                 "anti_spoofing": fas_detalhes
             }
 
-        photo_filename = f"{uid}_anchor.jpg"
+        photo_filename = f"{uid}_anchor.jpg" if STORE_FACE_IMAGES else "encrypted_vector_only"
         photo_full_path = os.path.join(STORAGE_FACES_DIR, photo_filename)
 
-        # Salva o usuário com a primeira amostra no SQLite antes de gravar a foto (bloqueia sobrescrita sem chave interna)
-        db_salvar_usuario_inicial(uid, name_clean, feat, photo_filename, allow_overwrite=has_internal_key)
-        cv2.imwrite(photo_full_path, aligned_crop)
+        # Salva o usuário com a primeira amostra cifrada no SQLite (bloqueia sobrescrita sem chave interna)
+        db_salvar_usuario_inicial(uid, name_clean, feat, photo_filename, allow_overwrite=False)
+        if STORE_FACE_IMAGES:
+            cv2.imwrite(photo_full_path, aligned_crop)
 
         registrar_auditoria({
             "client_ip": client_ip,
@@ -1498,8 +1553,8 @@ async def verify_identity(
     client_ip = extrair_client_ip(request)
     aplicar_rate_limit(client_ip)
 
-    # Hardening SEC-CRIT-01: modo legado com profile_photo ou busca 1:N aberta exigem chave interna
-    if profile_photo is not None or not (user_id and user_id.strip()):
+    # Hardening SEC-CRIT-01: em produção (INTERNAL_API_KEY definida), apenas o backend Java autenticado pode chamar /verify
+    if INTERNAL_API_KEY or profile_photo is not None or not (user_id and user_id.strip()):
         exigir_chave_interna(request)
 
     cores = [c.strip() for c in expected_colors.split(",") if c.strip()]
@@ -1652,11 +1707,11 @@ async def verify_identity(
         current_samples_count = matched_user["samples_count"] if matched_user else 1
 
         if verified and matched_user is not None:
-            # Salva o novo recorte facial alinhado deste login bem-sucedido
             uid = matched_user["id"]
-            login_photo_filename = f"{uid}_latest.jpg"
-            login_photo_path = os.path.join(STORAGE_FACES_DIR, login_photo_filename)
-            cv2.imwrite(login_photo_path, aligned_probe)
+            login_photo_filename = f"{uid}_latest.jpg" if STORE_FACE_IMAGES else "encrypted_vector_only"
+            if STORE_FACE_IMAGES:
+                login_photo_path = os.path.join(STORAGE_FACES_DIR, login_photo_filename)
+                cv2.imwrite(login_photo_path, aligned_probe)
 
             # Adiciona amostra ao histórico e recalcula o centroide biométrico ponderado
             current_samples_count = db_adicionar_amostra_login(

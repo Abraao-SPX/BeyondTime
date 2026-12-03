@@ -1,11 +1,13 @@
 package br.com.beyondtime.auth.service;
 
+import br.com.beyondtime.auth.domain.AuthSession;
 import br.com.beyondtime.auth.domain.LgpdDataRequest;
 import br.com.beyondtime.auth.domain.OAuthProvider;
 import br.com.beyondtime.auth.domain.PasswordResetToken;
 import br.com.beyondtime.auth.domain.RefreshToken;
 import br.com.beyondtime.auth.domain.User;
 import br.com.beyondtime.auth.domain.UserOAuthAccount;
+import br.com.beyondtime.auth.dto.AuthMeResponse;
 import br.com.beyondtime.auth.dto.AuthResponse;
 import br.com.beyondtime.auth.dto.ChangePasswordRequest;
 import br.com.beyondtime.auth.dto.DeleteAccountRequest;
@@ -20,6 +22,7 @@ import br.com.beyondtime.auth.dto.SocialLoginRequest;
 import br.com.beyondtime.auth.dto.VerifyResetCodeRequest;
 import br.com.beyondtime.auth.dto.VerifyResetCodeResponse;
 import br.com.beyondtime.auth.dto.FirebaseTokenClaims;
+import br.com.beyondtime.auth.repository.AuthSessionRepository;
 import br.com.beyondtime.auth.repository.LgpdDataRequestRepository;
 import br.com.beyondtime.auth.repository.PasswordResetTokenRepository;
 import br.com.beyondtime.auth.repository.RefreshTokenRepository;
@@ -31,7 +34,9 @@ import br.com.beyondtime.profile.repository.ProfilePhotoRepository;
 import br.com.beyondtime.profile.repository.ProfileRepository;
 import br.com.beyondtime.profile.service.AvatarService;
 import br.com.beyondtime.shared.exception.BusinessException;
+import br.com.beyondtime.shared.security.AuthenticatedUser;
 import br.com.beyondtime.shared.security.JwtService;
+import br.com.beyondtime.shared.security.MandatoryAccountComplianceService;
 import br.com.beyondtime.shared.util.AgeValidator;
 import br.com.beyondtime.shared.util.XssSanitizer;
 import org.slf4j.Logger;
@@ -39,13 +44,16 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.env.Environment;
 import org.springframework.core.env.Profiles;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -71,6 +79,7 @@ public class AuthService {
 
     private final UserRepository userRepository;
     private final UserOAuthAccountRepository oauthAccountRepository;
+    private final AuthSessionRepository authSessionRepository;
     private final RefreshTokenRepository refreshTokenRepository;
     private final PasswordResetTokenRepository passwordResetTokenRepository;
     private final LgpdDataRequestRepository lgpdDataRequestRepository;
@@ -79,11 +88,13 @@ public class AuthService {
     private final AvatarService avatarService;
     private final BiometricServiceClient biometricServiceClient;
     private final ChatMediaService chatMediaService;
+    private final MandatoryAccountComplianceService complianceService;
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
     private final PasswordResetMailService passwordResetMailService;
     private final FirebaseTokenVerifierService firebaseTokenVerifierService;
     private final JdbcTemplate jdbcTemplate;
+    private final TransactionTemplate transactionTemplate;
     private final long passwordResetExpirationMinutes;
     private final boolean exposeDebugResetCode;
     private final int maxFailedLoginAttempts;
@@ -94,6 +105,7 @@ public class AuthService {
     public AuthService(
             UserRepository userRepository,
             UserOAuthAccountRepository oauthAccountRepository,
+            AuthSessionRepository authSessionRepository,
             RefreshTokenRepository refreshTokenRepository,
             PasswordResetTokenRepository passwordResetTokenRepository,
             LgpdDataRequestRepository lgpdDataRequestRepository,
@@ -102,11 +114,13 @@ public class AuthService {
             AvatarService avatarService,
             BiometricServiceClient biometricServiceClient,
             ChatMediaService chatMediaService,
+            MandatoryAccountComplianceService complianceService,
             PasswordEncoder passwordEncoder,
             JwtService jwtService,
             PasswordResetMailService passwordResetMailService,
             FirebaseTokenVerifierService firebaseTokenVerifierService,
             JdbcTemplate jdbcTemplate,
+            PlatformTransactionManager transactionManager,
             Environment environment,
             @Value("${beyondtime.security.password-reset.expiration-minutes:15}") long passwordResetExpirationMinutes,
             @Value("${beyondtime.security.password-reset.expose-debug-code:false}") boolean exposeDebugResetCode,
@@ -114,6 +128,7 @@ public class AuthService {
             @Value("${beyondtime.security.login.lock-minutes:15}") long loginLockMinutes) {
         this.userRepository = userRepository;
         this.oauthAccountRepository = oauthAccountRepository;
+        this.authSessionRepository = authSessionRepository;
         this.refreshTokenRepository = refreshTokenRepository;
         this.passwordResetTokenRepository = passwordResetTokenRepository;
         this.lgpdDataRequestRepository = lgpdDataRequestRepository;
@@ -122,11 +137,13 @@ public class AuthService {
         this.avatarService = avatarService;
         this.biometricServiceClient = biometricServiceClient;
         this.chatMediaService = chatMediaService;
+        this.complianceService = complianceService;
         this.passwordEncoder = passwordEncoder;
         this.jwtService = jwtService;
         this.passwordResetMailService = passwordResetMailService;
         this.firebaseTokenVerifierService = firebaseTokenVerifierService;
         this.jdbcTemplate = jdbcTemplate;
+        this.transactionTemplate = new TransactionTemplate(transactionManager);
         this.passwordResetExpirationMinutes = passwordResetExpirationMinutes;
         this.exposeDebugResetCode = exposeDebugResetCode && environment != null && environment.acceptsProfiles(Profiles.of("test"));
         this.maxFailedLoginAttempts = maxFailedLoginAttempts;
@@ -226,57 +243,163 @@ public class AuthService {
         return issueTokensForUser(user);
     }
 
-    @Transactional
+    @Transactional(readOnly = true)
+    public AuthMeResponse getCurrentUserInfo(AuthenticatedUser currentUser) {
+        User user = userRepository.findById(currentUser.userId())
+                .orElseThrow(() -> new BusinessException(
+                        "USER_NOT_FOUND",
+                        "Usuário não encontrado.",
+                        HttpStatus.NOT_FOUND
+                ));
+        MandatoryAccountComplianceService.ComplianceReport compliance = complianceService.evaluate(currentUser);
+        return new AuthMeResponse(
+                user.getId(),
+                user.getEmail(),
+                user.getRole(),
+                user.getPasswordHash() != null,
+                compliance.profileCompleted(),
+                compliance.hobbiesCount(),
+                compliance.hobbiesRequirementMet(),
+                compliance.biometricEnrolled(),
+                compliance.biometricSessionVerified(),
+                compliance.mandatoryComplianceMet(),
+                compliance.missingRequirements()
+        );
+    }
+
     public AuthResponse loginWithSocialProvider(SocialLoginRequest request) {
+        // BE-05: Verificação de token JWT/JWKS do Firebase executada FORA de transação de banco
         FirebaseTokenClaims claims = firebaseTokenVerifierService.verify(request.idToken());
+        String normalizedEmail = validateAndNormalizeSocialEmail(claims.email());
 
-        OAuthProvider provider = claims.provider();
-        String providerUserId = claims.uid();
-        String normalizedEmail = claims.email().trim().toLowerCase(Locale.ROOT);
-
-        var existingOAuth = oauthAccountRepository.findByProviderAndProviderUserId(provider, providerUserId);
-        if (existingOAuth.isPresent()) {
-            User user = existingOAuth.get().getUser();
-            ensureUserIsActive(user);
-            return issueTokensForUser(user);
-        }
-
-        User user = userRepository.findByEmailIgnoreCase(normalizedEmail).orElse(null);
-        if (user == null) {
-            if (request.birthDate() == null) {
+        try {
+            return executeSocialLoginTransaction(claims, normalizedEmail, request);
+        } catch (DataIntegrityViolationException ex) {
+            // BE-06: Retry idempotente em caso de corrida (ex.: duplo clique no login social)
+            log.warn("[BeyondTime Auth] Conflito de concorrência no login social (provider={}). Tentando recuperação idempotente.",
+                    claims.provider());
+            return transactionTemplate.execute(status -> {
+                var existingAfterConflict = oauthAccountRepository
+                        .findByProviderAndProviderUserId(claims.provider(), claims.uid());
+                if (existingAfterConflict.isPresent()) {
+                    User existingUser = existingAfterConflict.get().getUser();
+                    ensureUserIsActive(existingUser);
+                    resetLoginAttemptsIfNeeded(existingUser);
+                    return issueTokensForUser(existingUser, claims.provider().name().toLowerCase(Locale.ROOT));
+                }
                 throw new BusinessException(
-                        "BIRTH_DATE_REQUIRED_FOR_NEW_OAUTH_ACCOUNT",
-                        "Para concluir seu primeiro acesso com Google ou Facebook, informe sua data de nascimento para validarmos a regra 50+.",
-                        HttpStatus.PRECONDITION_REQUIRED
+                        "SOCIAL_LOGIN_CONFLICT",
+                        "Não foi possível concluir o acesso social devido a uma solicitação simultânea. Tente novamente.",
+                        HttpStatus.CONFLICT
+                );
+            });
+        }
+    }
+
+    private AuthResponse executeSocialLoginTransaction(
+            FirebaseTokenClaims claims,
+            String normalizedEmail,
+            SocialLoginRequest request) {
+        return transactionTemplate.execute(status -> {
+            OAuthProvider provider = claims.provider();
+            String providerUserId = claims.uid();
+            String authProviderName = provider.name().toLowerCase(Locale.ROOT);
+
+            var existingOAuth = oauthAccountRepository.findByProviderAndProviderUserId(provider, providerUserId);
+            if (existingOAuth.isPresent()) {
+                User user = existingOAuth.get().getUser();
+                ensureUserIsActive(user);
+                resetLoginAttemptsIfNeeded(user);
+                return issueTokensForUser(user, authProviderName);
+            }
+
+            User user = userRepository.findByEmailIgnoreCaseForUpdate(normalizedEmail).orElse(null);
+            if (user == null) {
+                if (provider == OAuthProvider.GOOGLE && !claims.emailVerified()) {
+                    throw new BusinessException(
+                            "EMAIL_NOT_VERIFIED_BY_PROVIDER",
+                            "O e-mail da sua conta Google ainda não foi verificado.",
+                            HttpStatus.FORBIDDEN
+                    );
+                }
+                if (request.birthDate() == null) {
+                    throw new BusinessException(
+                            "BIRTH_DATE_REQUIRED_FOR_NEW_OAUTH_ACCOUNT",
+                            "Para concluir seu primeiro acesso com Google ou Facebook, informe sua data de nascimento para validarmos a regra 50+.",
+                            HttpStatus.PRECONDITION_REQUIRED
+                    );
+                }
+                AgeValidator.enforceMinimumAge50Plus(request.birthDate());
+                user = userRepository.save(new User(normalizedEmail, null, null, request.birthDate()));
+                oauthAccountRepository.save(new UserOAuthAccount(user, provider, providerUserId));
+                return issueTokensForUser(user, authProviderName);
+            }
+
+            // Política de vínculo verificada ANTES de ensureUserIsActive(user) (BE-01, BE-02, BE-12)
+            if (user.getPasswordHash() != null) {
+                throw new BusinessException(
+                        "LOCAL_ACCOUNT_EXISTS_LINK_REQUIRED",
+                        "Já existe uma conta cadastrada com este e-mail e senha. Entre com seu e-mail e senha para acessar sua conta.",
+                        HttpStatus.CONFLICT
                 );
             }
-            AgeValidator.enforceMinimumAge50Plus(request.birthDate());
-            user = userRepository.save(new User(normalizedEmail, null, null, request.birthDate()));
+
+            if (!claims.emailVerified()) {
+                throw new BusinessException(
+                        "ACCOUNT_EXISTS_WITH_DIFFERENT_PROVIDER",
+                        "Já existe uma conta cadastrada com este e-mail por outro método. Entre usando Google ou e-mail e senha.",
+                        HttpStatus.CONFLICT
+                );
+            }
+
+            if (oauthAccountRepository.existsByUserId(user.getId())) {
+                throw new BusinessException(
+                        "ACCOUNT_EXISTS_WITH_DIFFERENT_PROVIDER",
+                        "Já existe uma conta cadastrada com este e-mail por outro método de acesso. Entre usando o método original.",
+                        HttpStatus.CONFLICT
+                );
+            }
+
+            ensureUserIsActive(user);
+            resetLoginAttemptsIfNeeded(user);
+
             oauthAccountRepository.save(new UserOAuthAccount(user, provider, providerUserId));
-            return issueTokensForUser(user);
-        }
 
-        ensureUserIsActive(user);
+            return issueTokensForUser(user, authProviderName);
+        });
+    }
 
-        if (!claims.emailVerified()) {
+    private String validateAndNormalizeSocialEmail(String rawEmail) {
+        if (rawEmail == null || rawEmail.isBlank()) {
             throw new BusinessException(
-                    "EMAIL_NOT_VERIFIED_BY_PROVIDER",
-                    "O e-mail da sua conta social não foi verificado pelo provedor. Verifique seu e-mail no Google ou Facebook.",
-                    HttpStatus.FORBIDDEN
+                    "SOCIAL_EMAIL_REQUIRED",
+                    "O provedor social não informou um endereço de e-mail válido.",
+                    HttpStatus.BAD_REQUEST
             );
         }
-
-        if (oauthAccountRepository.existsByUserIdAndProvider(user.getId(), provider)) {
+        if (XssSanitizer.containsMaliciousScript(rawEmail)) {
             throw new BusinessException(
-                    "OAUTH_ACCOUNT_CONFLICT",
-                    "Esta conta já está vinculada a outro identificador deste provedor social.",
-                    HttpStatus.CONFLICT
+                    "XSS_PAYLOAD_DETECTED",
+                    "Conteúdo não permitido detectado nos dados recebidos do provedor social.",
+                    HttpStatus.BAD_REQUEST
             );
         }
+        String normalizedEmail = normalizeEmail(rawEmail);
+        if (normalizedEmail.isBlank() || normalizedEmail.length() > 255 || !normalizedEmail.contains("@")) {
+            throw new BusinessException(
+                    "INVALID_SOCIAL_EMAIL",
+                    "O endereço de e-mail informado pelo provedor social é inválido.",
+                    HttpStatus.BAD_REQUEST
+            );
+        }
+        return normalizedEmail;
+    }
 
-        oauthAccountRepository.save(new UserOAuthAccount(user, provider, providerUserId));
-
-        return issueTokensForUser(user);
+    private void resetLoginAttemptsIfNeeded(User user) {
+        if (user.getFailedLoginAttempts() > 0 || user.getLockedUntil() != null) {
+            user.resetLoginAttempts();
+            userRepository.save(user);
+        }
     }
 
     @Transactional(noRollbackFor = BusinessException.class)
@@ -290,9 +413,14 @@ public class AuthService {
                 ));
 
         if (storedToken.getRevokedAt() != null) {
+            OffsetDateTime nowRevoke = OffsetDateTime.now();
             refreshTokenRepository.revokeAllActiveTokensByUserId(
                     storedToken.getUser().getId(),
-                    OffsetDateTime.now()
+                    nowRevoke
+            );
+            authSessionRepository.revokeAllActiveSessionsByUserId(
+                    storedToken.getUser().getId(),
+                    nowRevoke
             );
             log.warn("[BeyondTime Auth] Reuso de refresh token revogado detectado para userId={}. Todas as sessões ativas foram revogadas.",
                     storedToken.getUser().getId());
@@ -314,10 +442,30 @@ public class AuthService {
         User user = storedToken.getUser();
         ensureUserIsActive(user);
 
+        OffsetDateTime now = OffsetDateTime.now();
+        AuthSession existingSession = null;
+        if (storedToken.getAuthSessionId() != null) {
+            existingSession = authSessionRepository
+                    .findByIdAndUserId(storedToken.getAuthSessionId(), user.getId())
+                    .orElse(null);
+            if (existingSession == null || !existingSession.isActiveAt(now)) {
+                storedToken.revoke();
+                refreshTokenRepository.save(storedToken);
+                throw new BusinessException(
+                        "EXPIRED_OR_REVOKED_REFRESH_TOKEN",
+                        "Sessão expirada ou revogada. Faça login novamente.",
+                        HttpStatus.UNAUTHORIZED
+                );
+            }
+        }
+
         storedToken.revoke();
         refreshTokenRepository.save(storedToken);
 
-        return issueTokensForUser(user);
+        String authProvider = existingSession != null
+                ? existingSession.getAuthProvider()
+                : resolveAuthProvider(user);
+        return issueTokensForSession(user, authProvider, existingSession);
     }
 
     @Transactional
@@ -330,9 +478,17 @@ public class AuthService {
                     .ifPresent(rt -> {
                         rt.revoke();
                         refreshTokenRepository.save(rt);
+                        if (rt.getAuthSessionId() != null) {
+                            authSessionRepository.findByIdAndUserId(rt.getAuthSessionId(), authenticatedUserId)
+                                    .ifPresent(session -> {
+                                        session.revoke(now);
+                                        authSessionRepository.save(session);
+                                    });
+                        }
                     });
         } else {
             refreshTokenRepository.revokeAllActiveTokensByUserId(authenticatedUserId, now);
+            authSessionRepository.revokeAllActiveSessionsByUserId(authenticatedUserId, now);
         }
         refreshTokenRepository.deleteInactiveTokensByUserId(authenticatedUserId, now);
     }
@@ -402,6 +558,7 @@ public class AuthService {
 
         OffsetDateTime now = OffsetDateTime.now();
         refreshTokenRepository.revokeAllActiveTokensByUserId(user.getId(), now);
+        authSessionRepository.revokeAllActiveSessionsByUserId(user.getId(), now);
         refreshTokenRepository.deleteInactiveTokensByUserId(user.getId(), now);
     }
 
@@ -418,7 +575,15 @@ public class AuthService {
 
         ensureUserIsActive(user);
 
-        if (user.getPasswordHash() == null || !passwordEncoder.matches(request.currentPassword(), user.getPasswordHash())) {
+        if (user.getPasswordHash() == null) {
+            throw new BusinessException(
+                    "SOCIAL_ACCOUNT_NO_LOCAL_PASSWORD",
+                    "Sua conta usa acesso social (Google ou Facebook) e não possui senha local cadastrada.",
+                    HttpStatus.BAD_REQUEST
+            );
+        }
+
+        if (!passwordEncoder.matches(request.currentPassword(), user.getPasswordHash())) {
             throw new BusinessException(
                     "INVALID_CURRENT_PASSWORD",
                     "A senha atual informada está incorreta.",
@@ -439,6 +604,7 @@ public class AuthService {
 
         OffsetDateTime now = OffsetDateTime.now();
         refreshTokenRepository.revokeAllActiveTokensByUserId(user.getId(), now);
+        authSessionRepository.revokeAllActiveSessionsByUserId(user.getId(), now);
         refreshTokenRepository.deleteInactiveTokensByUserId(user.getId(), now);
     }
 
@@ -525,13 +691,17 @@ public class AuthService {
         executeDelete("DELETE FROM matches WHERE user_a_id = ? OR user_b_id = ?", user.getId(), user.getId());
         executeDelete("DELETE FROM user_blocks WHERE blocker_user_id = ? OR blocked_user_id = ?", user.getId(), user.getId());
 
-        // Exclusão de tentativas de verificação biométrica e sessões temporárias de handoff (LGPD / RF14 / SEC-ALTA-02)
-        executeDelete("DELETE FROM verification_attempts WHERE user_id = ?", user.getId());
+        // Exclusão de tentativas de verificação biométrica, sessões efêmeras de handoff e sessões de login (LGPD / RF14 / SEC-ALTA-02)
         executeDelete("DELETE FROM biometric_handoff_sessions WHERE user_id = ?", user.getId());
+        executeDelete("DELETE FROM auth_sessions WHERE user_id = ?", user.getId());
+        executeDelete("DELETE FROM verification_attempts WHERE user_id = ?", user.getId());
 
-        lgpdDataRequestRepository.save(
-                LgpdDataRequest.createCompletedAccountDeletion(user.getId(), true, now)
+        LgpdDataRequest deletionRequest = lgpdDataRequestRepository.save(
+                biometricServiceClient != null
+                        ? LgpdDataRequest.createProcessingAccountDeletion(user.getId(), true, now)
+                        : LgpdDataRequest.createCompletedAccountDeletion(user.getId(), true, now)
         );
+        UUID deletionRequestId = deletionRequest.getId();
 
         user.anonymizeAndMarkDeleted(now);
         userRepository.saveAndFlush(user);
@@ -542,7 +712,13 @@ public class AuthService {
                 chatMediaService.deleteEncryptedMediaFilesQuietly(encryptedMediaFilesToDelete);
             }
             if (biometricServiceClient != null) {
-                biometricServiceClient.deleteUserBiometricsQuietly(user.getId());
+                boolean biometricDeleted = biometricServiceClient.deleteUserBiometrics(user.getId());
+                if (biometricDeleted && deletionRequestId != null) {
+                    lgpdDataRequestRepository.findById(deletionRequestId).ifPresent(req -> {
+                        req.markCompleted(OffsetDateTime.now());
+                        lgpdDataRequestRepository.save(req);
+                    });
+                }
             }
         };
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
@@ -642,22 +818,51 @@ public class AuthService {
         if (!user.isActive()) {
             throw new BusinessException(
                     "ACCOUNT_NOT_ACTIVE",
-                    "Esta conta não está ativa no momento (" + user.getStatus().name() + ").",
+                    "Esta conta não está disponível para acesso no momento.",
                     HttpStatus.FORBIDDEN
             );
         }
     }
 
+    private String resolveAuthProvider(User user) {
+        if (user.getPasswordHash() == null) {
+            return oauthAccountRepository.findAllByUserId(user.getId()).stream()
+                    .findFirst()
+                    .map(account -> account.getProvider().name().toLowerCase(Locale.ROOT))
+                    .orElse("email");
+        }
+        return "email";
+    }
+
     private AuthResponse issueTokensForUser(User user) {
-        String accessToken = jwtService.generateAccessToken(user);
+        return issueTokensForUser(user, "email");
+    }
+
+    private AuthResponse issueTokensForUser(User user, String authProvider) {
+        return issueTokensForSession(user, authProvider, null);
+    }
+
+    private AuthResponse issueTokensForSession(User user, String authProvider, AuthSession existingSession) {
+        OffsetDateTime expiresAt = OffsetDateTime.now().plusDays(jwtService.getRefreshTokenExpirationDays());
+        AuthSession session;
+        if (existingSession != null) {
+            existingSession.extendExpiration(expiresAt);
+            session = authSessionRepository.save(existingSession);
+        } else {
+            // RF-11: Todo cadastro ou novo login cria nova sessão com biometric_verified_at = NULL
+            session = authSessionRepository.save(new AuthSession(user, authProvider, expiresAt));
+        }
+
+        String accessToken = jwtService.generateAccessToken(user, session.getId());
         String rawRefreshToken = jwtService.generateRawRefreshToken();
         String refreshTokenHash = jwtService.hashRefreshToken(rawRefreshToken);
 
-        OffsetDateTime expiresAt = OffsetDateTime.now().plusDays(jwtService.getRefreshTokenExpirationDays());
-        refreshTokenRepository.save(new RefreshToken(user, refreshTokenHash, expiresAt));
+        refreshTokenRepository.save(new RefreshToken(user, refreshTokenHash, session.getId(), expiresAt));
 
         return AuthResponse.of(
                 user,
+                authProvider,
+                session.isBiometricallyVerified(),
                 accessToken,
                 rawRefreshToken,
                 jwtService.getAccessTokenExpirationSeconds(),

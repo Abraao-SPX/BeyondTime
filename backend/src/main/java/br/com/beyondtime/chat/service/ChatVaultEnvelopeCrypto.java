@@ -1,6 +1,8 @@
 package br.com.beyondtime.chat.service;
 
 import br.com.beyondtime.shared.exception.BusinessException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -22,6 +24,7 @@ import java.util.Base64;
 @Service
 public class ChatVaultEnvelopeCrypto {
 
+    private static final Logger log = LoggerFactory.getLogger(ChatVaultEnvelopeCrypto.class);
     private static final int GCM_IV_LENGTH = 12;
     private static final int GCM_TAG_BITS = 128;
 
@@ -32,12 +35,19 @@ public class ChatVaultEnvelopeCrypto {
     public ChatVaultEnvelopeCrypto(
             @Value("${beyondtime.chat.vault.kek:}") String explicitKek,
             @Value("${beyondtime.security.jwt.secret:}") String fallbackJwtSecret) {
+        if (explicitKek != null && !explicitKek.isBlank()
+                && explicitKek.trim().getBytes(StandardCharsets.UTF_8).length < 32) {
+            throw new IllegalStateException(
+                    "CHAT_VAULT_KEK configurada com menos de 32 bytes. Corrija a variável antes de iniciar."
+            );
+        }
         SecretKey explicit = deriveExplicitKek(explicitKek);
         SecretKey derivedLegacy = deriveLegacyJwtKek(fallbackJwtSecret);
         if (explicit != null) {
             this.kek = explicit;
             this.legacyJwtDerivedKek = derivedLegacy;
         } else if (derivedLegacy != null) {
+            log.warn("[BeyondTime Chat Vault] CHAT_VAULT_KEK não definida; usando KEK derivada do JWT_SECRET apenas em modo legado.");
             this.kek = derivedLegacy;
             this.legacyJwtDerivedKek = null;
         } else {
@@ -95,6 +105,10 @@ public class ChatVaultEnvelopeCrypto {
     }
 
     public String unseal(String sealedCiphertextB64, String sealedIvB64) {
+        return unsealWithMetadata(sealedCiphertextB64, sealedIvB64).plainVaultSecret();
+    }
+
+    public UnsealResult unsealWithMetadata(String sealedCiphertextB64, String sealedIvB64) {
         byte[] iv;
         byte[] ciphertext;
         try {
@@ -109,11 +123,11 @@ public class ChatVaultEnvelopeCrypto {
         }
 
         try {
-            return decryptWithKey(kek, iv, ciphertext);
+            return new UnsealResult(decryptWithKey(kek, iv, ciphertext), false);
         } catch (Exception primaryEx) {
             if (legacyJwtDerivedKek != null) {
                 try {
-                    return decryptWithKey(legacyJwtDerivedKek, iv, ciphertext);
+                    return new UnsealResult(decryptWithKey(legacyJwtDerivedKek, iv, ciphertext), true);
                 } catch (Exception ignored) {
                     // segue para erro padronizado
                 }
@@ -124,6 +138,9 @@ public class ChatVaultEnvelopeCrypto {
                     HttpStatus.INTERNAL_SERVER_ERROR
             );
         }
+    }
+
+    public record UnsealResult(String plainVaultSecret, boolean usedLegacyKek) {
     }
 
     private String decryptWithKey(SecretKey key, byte[] iv, byte[] ciphertext) throws Exception {

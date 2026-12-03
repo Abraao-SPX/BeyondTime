@@ -421,3 +421,51 @@ export function PlayIcon({ size = 18, color = '#A90025' }: IconProps) {
     </Svg>
   );
 }
+
+export function ShieldAlertIcon({ size = 20, color = '#9E1C2B' }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path
+        d="M12 3L4 6.5V11.8C4 16.6 7.4 20.8 12 22C16.6 20.8 20 16.6 20 11.8V6.5L12 3Z"
+        stroke={color}
+        strokeWidth={2}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <Line
+        x1={12}
+        y1={8}
+        x2={12}
+        y2={12.5}
+        stroke={color}
+        strokeWidth={2.2}
+        strokeLinecap="round"
+      />
+      <Circle cx={12} cy={16} r={1.1} fill={color} />
+    </Svg>
+  );
+}
+
+export function LightbulbIcon({ size = 20, color = '#A90025' }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path
+        d="M9 18H15M10 21H14M12 3C8.69 3 6 5.69 6 9C6 11.22 7.21 13.16 9 14.2V15.5C9 16.05 9.45 16.5 10 16.5H14C14.55 16.5 15 16.05 15 15.5V14.2C16.79 13.16 18 11.22 18 9C18 5.69 15.31 3 12 3Z"
+        stroke={color}
+        strokeWidth={2}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </Svg>
+  );
+}
+
+export function MoreHorizontalIcon({ size = 22, color = '#2A1A20' }: IconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Circle cx={5} cy={12} r={1.8} fill={color} />
+      <Circle cx={12} cy={12} r={1.8} fill={color} />
+      <Circle cx={19} cy={12} r={1.8} fill={color} />
+    </Svg>
+  );
+}

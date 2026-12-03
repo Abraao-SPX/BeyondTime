@@ -57,6 +57,13 @@ public class ChatMessageService {
         );
 
         ChatMessageType type = request.messageType() != null ? request.messageType() : ChatMessageType.TEXT;
+        if (type == ChatMessageType.TEXT && request.mediaId() != null) {
+            throw new BusinessException(
+                    "INVALID_CHAT_MEDIA",
+                    "Mensagens de texto não podem associar identificador de mídia (mediaId).",
+                    HttpStatus.BAD_REQUEST
+            );
+        }
         if (type == ChatMessageType.IMAGE || type == ChatMessageType.AUDIO) {
             if (request.mediaId() == null) {
                 throw new BusinessException(

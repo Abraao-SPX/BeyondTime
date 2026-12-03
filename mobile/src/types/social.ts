@@ -21,6 +21,25 @@ export interface RankedDiscoveryProfile extends DiscoveryProfile {
   locationLabel: string;
 }
 
+export type ModerationReasonCode =
+  | 'MONEY_OR_PIX_REQUEST'
+  | 'FAKE_PROFILE'
+  | 'HARASSMENT'
+  | 'SPAM'
+  | 'INAPPROPRIATE_CONTENT'
+  | 'OTHER';
+
+export interface ChatMessageAntifraudAlert {
+  riskLabel: string;
+  confidencePercent: number;
+  educationalTitle: string;
+  educationalMessage: string;
+  strikeCountInConversation?: number;
+  escalatedWarning?: boolean;
+  senderPreventivelySuspended?: boolean;
+  auditTicketCode?: string | null;
+}
+
 export interface ChatMessage {
   id: string;
   sender: 'me' | 'other';
@@ -34,6 +53,7 @@ export interface ChatMessage {
   mediaIv?: string | null;
   mediaMimeType?: string | null;
   read?: boolean;
+  antifraudAlert?: ChatMessageAntifraudAlert;
 }
 
 export interface SendMessageOptions {

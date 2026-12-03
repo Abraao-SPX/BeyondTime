@@ -3,6 +3,7 @@ package br.com.beyondtime.chat.service;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class ChatVaultEnvelopeCryptoTest {
 
@@ -19,11 +20,24 @@ class ChatVaultEnvelopeCryptoTest {
 
         // 2. Após separar CHAT_VAULT_KEK, novos cofres usam a KEK dedicada e cofres antigos continuam legíveis
         ChatVaultEnvelopeCrypto migratedCrypto = new ChatVaultEnvelopeCrypto(EXPLICIT_VAULT_KEK, LEGACY_JWT_SECRET);
-        assertThat(migratedCrypto.unseal(oldEnvelope.sealedCiphertext(), oldEnvelope.sealedIv()))
-                .isEqualTo("segredo-antigo-do-cofre-e2ee");
+        ChatVaultEnvelopeCrypto.UnsealResult legacyResult = migratedCrypto.unsealWithMetadata(
+                oldEnvelope.sealedCiphertext(), oldEnvelope.sealedIv()
+        );
+        assertThat(legacyResult.plainVaultSecret()).isEqualTo("segredo-antigo-do-cofre-e2ee");
+        assertThat(legacyResult.usedLegacyKek()).isTrue();
 
         ChatVaultEnvelopeCrypto.SealedEnvelope newEnvelope = migratedCrypto.seal("segredo-novo-do-cofre-e2ee");
-        assertThat(migratedCrypto.unseal(newEnvelope.sealedCiphertext(), newEnvelope.sealedIv()))
-                .isEqualTo("segredo-novo-do-cofre-e2ee");
+        ChatVaultEnvelopeCrypto.UnsealResult primaryResult = migratedCrypto.unsealWithMetadata(
+                newEnvelope.sealedCiphertext(), newEnvelope.sealedIv()
+        );
+        assertThat(primaryResult.plainVaultSecret()).isEqualTo("segredo-novo-do-cofre-e2ee");
+        assertThat(primaryResult.usedLegacyKek()).isFalse();
+    }
+
+    @Test
+    void deveFalharFechadoQuandoChatVaultKekForConfiguradaComMenosDe32Bytes() {
+        assertThatThrownBy(() -> new ChatVaultEnvelopeCrypto("curta-demais", LEGACY_JWT_SECRET))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("menos de 32 bytes");
     }
 }

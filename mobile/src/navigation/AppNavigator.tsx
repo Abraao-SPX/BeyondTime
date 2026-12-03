@@ -1,32 +1,56 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   BackHandler,
-  SafeAreaView,
+  Linking,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { BottomTabBar } from '../components/BottomTabBar';
+import { ReportContactModalRF12 } from '../components/ReportContactModalRF12';
+import { resolveApiAssetUrl } from '../config/env';
 import { ChatThreadScreen } from '../screens/ChatThreadScreen';
 import { ConversationsScreen } from '../screens/ConversationsScreen';
 import { DiscoverScreen, type LikeActionResult } from '../screens/DiscoverScreen';
 import { FacialVerificationFlowScreen } from '../screens/FacialVerificationFlowScreen';
 import { HomePlaceholderScreen } from '../screens/HomePlaceholderScreen';
-import { LoginScreen } from '../screens/LoginScreen';
+import { LoginScreen, type MobileSocialOnboardingDraft } from '../screens/LoginScreen';
 import { OnboardingFlowScreen } from '../screens/OnboardingFlowScreen';
 import { SplashWelcomeScreen } from '../screens/SplashWelcomeScreen';
 import {
   ApiError,
+  clearStoredAuthSession,
   deleteAccountDefinitively,
+  fetchAuthMe,
+  fetchMyProfile,
+  loadStoredAuthSession,
+  loginWithSocial,
   logoutAccount,
+  markSessionBiometricVerified,
+  needsMandatoryBiometricGate,
+  saveStoredAuthSession,
+  setOnComplianceRequired,
+  setOnSessionRefreshed,
   type AuthSession,
+  type ServerProfile,
 } from '../services/authService';
 import { clearLocalChatE2eeData } from '../services/chatE2eeCrypto';
+import { fetchIcebreakersWithTimeout } from '../features/chat/icebreakerApi';
+import { clearIcebreakerSessionCache } from '../features/chat/useIcebreakers';
+import { analyzeMessageOnDevice } from '../services/localAntifraudGuard';
+import {
+  clearPendingSocialAuth,
+  consumePendingSocialAuthUrl,
+  type MobileSocialAuthResult,
+} from '../services/socialAuthService';
 import {
   createBlockContact,
   createChatStompConnection,
+  createModerationReport,
   decryptChatMediaToUri,
   deleteBlockContact,
   encodeChatPayload,
@@ -35,6 +59,8 @@ import {
   fetchChatConversations,
   fetchConversationMessages,
   fetchDiscoveryProfiles,
+  fetchLgpdDataExport,
+  formatIsoDateToBr,
   initMobileChatE2ee,
   mapBlockDtoToBlockedContact,
   mapConversationDtoToChatConversation,
@@ -66,9 +92,32 @@ import type {
   ChatConversation,
   ChatMessage,
   MainTab,
+  ModerationReasonCode,
   RankedDiscoveryProfile,
   SendMessageOptions,
 } from '../types/social';
+
+interface PendingReportTargetMobile {
+  id: string;
+  fullName: string;
+  age: number;
+  city: string;
+  photoUrl: string;
+  conversationId?: string;
+  defaultReasonCode: ModerationReasonCode;
+}
+
+function mapRiskLabelToDefaultReason(riskLabel?: string): ModerationReasonCode {
+  switch ((riskLabel || '').toUpperCase()) {
+    case 'AMEACA_EXTORSAO':
+      return 'HARASSMENT';
+    case 'LINK_MALICIOSO':
+    case 'MENSAGEM_SUSPEITA':
+      return 'SPAM';
+    default:
+      return 'MONEY_OR_PIX_REQUEST';
+  }
+}
 
 function parseGoal(goal?: string): RelationshipGoal {
   const lower = (goal || '').trim().toLowerCase();
@@ -97,14 +146,57 @@ function getFriendlyApiError(error: unknown, fallback: string): string {
 }
 
 function mergeMessagesUnique(existing: ChatMessage[], incoming: ChatMessage[]): ChatMessage[] {
-  const seen = new Set<string>();
+  const indexById = new Map<string, number>();
   const merged: ChatMessage[] = [];
   for (const msg of [...existing, ...incoming]) {
-    if (seen.has(msg.id)) continue;
-    seen.add(msg.id);
-    merged.push(msg);
+    const existingIndex = indexById.get(msg.id);
+    if (existingIndex === undefined) {
+      indexById.set(msg.id, merged.length);
+      merged.push(msg);
+      continue;
+    }
+    const prev = merged[existingIndex];
+    if (
+      (!prev.antifraudAlert && msg.antifraudAlert) ||
+      (!prev.photoUrl && msg.photoUrl) ||
+      (!prev.audioUri && msg.audioUri) ||
+      (!prev.read && msg.read)
+    ) {
+      merged[existingIndex] = {
+        ...prev,
+        antifraudAlert: prev.antifraudAlert ?? msg.antifraudAlert,
+        photoUrl: prev.photoUrl ?? msg.photoUrl,
+        audioUri: prev.audioUri ?? msg.audioUri,
+        read: Boolean(prev.read || msg.read),
+      };
+    }
   }
   return merged;
+}
+
+function buildOnboardingDataFromAuth(
+  contact: string,
+  profile: ServerProfile | null,
+  socialDraft?: MobileSocialOnboardingDraft
+): OnboardingData {
+  const resolvedAvatar = profile?.avatarUrl ? resolveApiAssetUrl(profile.avatarUrl) : '';
+  return {
+    ...INITIAL_ONBOARDING_DATA,
+    contact,
+    fullName:
+      profile?.fullName ||
+      socialDraft?.fullName ||
+      (profile ? contact.split('@')[0] : ''),
+    birthDate: socialDraft?.birthDate || '',
+    profilePhotoUri: resolvedAvatar || socialDraft?.photoUrl || null,
+    city: profile?.city || INITIAL_ONBOARDING_DATA.city,
+    selectedHobbies:
+      profile?.hobbies && profile.hobbies.length > 0
+        ? profile.hobbies
+        : INITIAL_ONBOARDING_DATA.selectedHobbies,
+    goal: parseGoal(profile?.goal),
+    isFaceVerified: Boolean(profile?.verifiedBadge50plus),
+  };
 }
 
 /**
@@ -113,11 +205,17 @@ function mergeMessagesUnique(existing: ChatMessage[], incoming: ChatMessage[]): 
  */
 export function AppNavigator() {
   const { palette, isDark, fs } = useTheme();
+  const [isBootstrapping, setIsBootstrapping] = useState(true);
   const [route, setRoute] = useState<AppRoute>('splash');
   const [authSession, setAuthSession] = useState<AuthSession | null>(null);
   const [onboardingData, setOnboardingData] = useState<OnboardingData>(
     INITIAL_ONBOARDING_DATA
   );
+  const [recoveredLoginSocialAuth, setRecoveredLoginSocialAuth] =
+    useState<MobileSocialAuthResult | null>(null);
+  const [recoveredOnboardingSocialAuth, setRecoveredOnboardingSocialAuth] =
+    useState<MobileSocialAuthResult | null>(null);
+  const [recoveredAuthError, setRecoveredAuthError] = useState<string | null>(null);
 
   // Estado das abas principais (RF-05, RF-07 e RF-08 integrados à API real)
   const [activeTab, setActiveTab] = useState<MainTab>('discover');
@@ -129,9 +227,14 @@ export function AppNavigator() {
   const [blockedContacts, setBlockedContacts] = useState<BlockedContactMobile[]>([]);
   const [isLoadingWave2, setIsLoadingWave2] = useState(false);
   const [wave2Error, setWave2Error] = useState<string | null>(null);
+  const [safetyFeedback, setSafetyFeedback] = useState<string | null>(null);
+  const [pendingReport, setPendingReport] = useState<PendingReportTargetMobile | null>(null);
+  const [isSubmittingReport, setIsSubmittingReport] = useState(false);
+  const [reportError, setReportError] = useState<string | null>(null);
 
   const stompRef = useRef<ChatStompConnection | null>(null);
   const myKeyPairRef = useRef<LocalChatKeyPair | null>(null);
+  const checkedAntifraudIdsRef = useRef<Set<string>>(new Set());
   const activeConversationIdRef = useRef<string | null>(activeConversationId);
   const conversationsRef = useRef<ChatConversation[]>(conversations);
   const activeSessionRef = useRef<AuthSession | null>(authSession);
@@ -140,10 +243,226 @@ export function AppNavigator() {
   conversationsRef.current = conversations;
   activeSessionRef.current = authSession;
 
+  const clearRecoveredSocialState = useCallback(() => {
+    setRecoveredLoginSocialAuth(null);
+    setRecoveredOnboardingSocialAuth(null);
+    setRecoveredAuthError(null);
+  }, []);
+
+  // Sincroniza renovações automáticas de JWT (401 -> refresh) e bloqueios de conformidade (403 -> portão biométrico/onboarding)
+  useEffect(() => {
+    setOnSessionRefreshed((refreshed) => {
+      activeSessionRef.current = refreshed;
+      setAuthSession((prev) =>
+        prev && prev.userId === refreshed.userId ? { ...refreshed } : prev
+      );
+    });
+    setOnComplianceRequired((code) => {
+      const current = activeSessionRef.current;
+      if (!current) return;
+      if (
+        code === 'BIOMETRIC_SESSION_VERIFICATION_REQUIRED' ||
+        code === 'BIOMETRIC_ENROLLMENT_REQUIRED'
+      ) {
+        const unsynced: AuthSession = { ...current, biometricSessionVerified: false };
+        activeSessionRef.current = unsynced;
+        setAuthSession(unsynced);
+        void saveStoredAuthSession(unsynced);
+        if (code === 'BIOMETRIC_ENROLLMENT_REQUIRED') {
+          setOnboardingData((prev) => ({ ...prev, isFaceVerified: false }));
+        }
+        if (stompRef.current) {
+          stompRef.current.disconnect();
+          stompRef.current = null;
+        }
+        setActiveConversationId(null);
+        setRoute('facialVerification');
+      } else if (code === 'PROFILE_INCOMPLETE' || code === 'HOBBIES_REQUIREMENT_NOT_MET') {
+        if (stompRef.current) {
+          stompRef.current.disconnect();
+          stompRef.current = null;
+        }
+        setActiveConversationId(null);
+        setRoute('onboarding');
+      }
+    });
+    return () => {
+      setOnSessionRefreshed(null);
+      setOnComplianceRequired(null);
+    };
+  }, []);
+
+  // Boot: recupera callback social de cold-start (MOB-01) e reidrata sessão segura do SecureStore (MOB-10)
+  useEffect(() => {
+    let cancelled = false;
+
+    async function bootstrapAppSession() {
+      try {
+        // 1. Recuperação de callback social em cold-start (quando o Android recriou o processo)
+        const initialUrl = await Linking.getInitialURL().catch(() => null);
+        if (!cancelled && initialUrl) {
+          try {
+            const recovered = await consumePendingSocialAuthUrl(initialUrl);
+            if (!cancelled && recovered) {
+              const { result, sourceRoute } = recovered;
+              try {
+                const session = await loginWithSocial(result.idToken, undefined, result.provider);
+                if (cancelled) return;
+                await saveStoredAuthSession(session);
+
+                let profile: ServerProfile | null = null;
+                try {
+                  profile = await fetchMyProfile(session);
+                } catch (profileErr: unknown) {
+                  if (profileErr instanceof ApiError && profileErr.status === 404) {
+                    profile = null;
+                  } else {
+                    throw profileErr;
+                  }
+                }
+                if (cancelled) return;
+
+                activeSessionRef.current = session;
+                setAuthSession(session);
+                setOnboardingData(
+                  buildOnboardingDataFromAuth(result.email || session.email, profile, {
+                    fullName: result.fullName || undefined,
+                    photoUrl: result.photoUrl,
+                  })
+                );
+                if (!profile) {
+                  setRoute('onboarding');
+                } else if (needsMandatoryBiometricGate(session, profile)) {
+                  setActiveTab('discover');
+                  setActiveConversationId(null);
+                  setRoute('facialVerification');
+                } else {
+                  setActiveTab('discover');
+                  setActiveConversationId(null);
+                  setRoute('home');
+                }
+                return;
+              } catch (apiErr: unknown) {
+                if (cancelled) return;
+                if (
+                  apiErr instanceof ApiError &&
+                  apiErr.code === 'BIRTH_DATE_REQUIRED_FOR_NEW_OAUTH_ACCOUNT'
+                ) {
+                  if (sourceRoute === 'onboarding') {
+                    setOnboardingData(
+                      buildOnboardingDataFromAuth(result.email || '', null, {
+                        fullName: result.fullName || undefined,
+                        photoUrl: result.photoUrl,
+                      })
+                    );
+                    setRecoveredOnboardingSocialAuth(result);
+                    setRoute('onboarding');
+                  } else {
+                    setRecoveredLoginSocialAuth(result);
+                    setRoute('login');
+                  }
+                  return;
+                }
+                const friendlyMsg =
+                  apiErr instanceof Error
+                    ? apiErr.message
+                    : `Não foi possível concluir o acesso com ${result.provider}. Tente novamente.`;
+                setRecoveredAuthError(friendlyMsg);
+                setRoute(sourceRoute);
+                return;
+              }
+            }
+          } catch (callbackErr: unknown) {
+            if (!cancelled) {
+              setRecoveredAuthError(
+                callbackErr instanceof Error
+                  ? callbackErr.message
+                  : 'Não foi possível validar o retorno do login social. Tente novamente.'
+              );
+              setRoute('login');
+              return;
+            }
+          }
+        }
+
+        // 2. Reidratação da sessão persistida no SecureStore
+        const storedSession = await loadStoredAuthSession();
+        if (cancelled || !storedSession) return;
+
+        try {
+          const [profile, me] = await Promise.all([
+            fetchMyProfile(storedSession),
+            fetchAuthMe(storedSession).catch(() => null),
+          ]);
+          if (cancelled) return;
+          // RF-11: Fonte da verdade no PostgreSQL (auth_sessions.biometric_verified_at)
+          const syncedSession: AuthSession = {
+            ...storedSession,
+            biometricSessionVerified:
+              me && typeof me.biometricSessionVerified === 'boolean'
+                ? me.biometricSessionVerified
+                : storedSession.biometricSessionVerified,
+          };
+          await saveStoredAuthSession(syncedSession);
+          activeSessionRef.current = syncedSession;
+          setAuthSession(syncedSession);
+          setOnboardingData(buildOnboardingDataFromAuth(syncedSession.email, profile));
+          setActiveTab('discover');
+          setActiveConversationId(null);
+          setRoute(
+            needsMandatoryBiometricGate(syncedSession, profile) ? 'facialVerification' : 'home'
+          );
+        } catch (err: unknown) {
+          if (cancelled) return;
+          if (err instanceof ApiError && err.status === 404) {
+            const syncedSession: AuthSession = { ...storedSession };
+            activeSessionRef.current = syncedSession;
+            setAuthSession(syncedSession);
+            setOnboardingData(buildOnboardingDataFromAuth(syncedSession.email, null));
+            setRoute('onboarding');
+          } else if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+            await clearStoredAuthSession();
+            activeSessionRef.current = null;
+            setAuthSession(null);
+            setOnboardingData(INITIAL_ONBOARDING_DATA);
+            setRoute('splash');
+          } else {
+            // Falha transitória de rede no boot: mantém tela inicial segura sem corromper o SecureStore
+            setRoute('splash');
+          }
+        }
+      } finally {
+        if (!cancelled) {
+          setIsBootstrapping(false);
+        }
+      }
+    }
+
+    void bootstrapAppSession();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const isSessionCurrent = useCallback((session: AuthSession): boolean => {
     const current = activeSessionRef.current;
     return current !== null && current.userId === session.userId;
   }, []);
+
+  const currentUserId = authSession?.userId ?? null;
+  const icebreakerFetcher = useMemo(
+    () =>
+      currentUserId
+        ? (params: { conversationId: string; targetUserId: string }) => {
+            const latestSession = activeSessionRef.current;
+            if (!latestSession) {
+              return Promise.reject(new Error('NO_ACTIVE_SESSION'));
+            }
+            return fetchIcebreakersWithTimeout(latestSession, params);
+          }
+        : null,
+    [currentUserId]
+  );
 
   const hydrateMessageMedia = useCallback(
     async (
@@ -171,6 +490,30 @@ export function AppNavigator() {
       return msg.kind === 'photo'
         ? { ...msg, photoUrl: resolvedUri }
         : { ...msg, audioUri: resolvedUri };
+    },
+    []
+  );
+
+  /**
+   * Análise anti-fraude 100% on-device (Zero-Knowledge E2EE — RF-07 + RF-12):
+   * Nunca transmite o texto descriptografado do chat pela rede e nunca gera chamadas HTTP em lote.
+   */
+  const enrichMessageWithLocalAntifraud = useCallback(
+    (conversationId: string, msg: ChatMessage): ChatMessage => {
+      if (msg.sender !== 'other') return msg;
+      if (msg.kind && msg.kind !== 'text') return msg;
+      if (msg.antifraudAlert) return msg;
+      if (checkedAntifraudIdsRef.current.has(msg.id)) return msg;
+      checkedAntifraudIdsRef.current.add(msg.id);
+
+      const existingConv = conversationsRef.current.find((c) => c.id === conversationId);
+      const previousAlerts =
+        existingConv?.messages.filter((m) => m.sender === 'other' && Boolean(m.antifraudAlert))
+          .length ?? 0;
+
+      const localAlert = analyzeMessageOnDevice(msg.text ?? '', previousAlerts);
+      if (!localAlert) return msg;
+      return { ...msg, antifraudAlert: localAlert };
     },
     []
   );
@@ -281,9 +624,22 @@ export function AppNavigator() {
     []
   );
 
+  const currentSessionUserId = authSession?.userId ?? null;
+
+  // RF-11: Portão Biométrico Obrigatório (fail-closed) — impede entrada na Home sem cadastro ou reconhecimento 1:1
+  const isFacialVerificationMandatory =
+    authSession !== null &&
+    (!onboardingData.isFaceVerified || authSession.biometricSessionVerified !== true);
+
   // Carrega RF-05, RF-07 e RF-08 em paralelo e conecta WebSocket STOMP (/ws-chat) ao entrar na home autenticado
   useEffect(() => {
-    if (route !== 'home' || !authSession) {
+    const initialSession = activeSessionRef.current;
+    if (
+      route !== 'home' ||
+      isFacialVerificationMandatory ||
+      !currentSessionUserId ||
+      !initialSession
+    ) {
       if (stompRef.current) {
         stompRef.current.disconnect();
         stompRef.current = null;
@@ -291,8 +647,8 @@ export function AppNavigator() {
       return;
     }
 
+    const session: AuthSession = initialSession;
     let cancelled = false;
-    const session = authSession;
 
     async function bootstrapWave2() {
       setIsLoadingWave2(true);
@@ -367,7 +723,8 @@ export function AppNavigator() {
             await reloadConversations(session);
           }
 
-          appendMessageDeduplicated(incoming.conversationId, mappedMsg, true);
+          const enrichedMsg = enrichMessageWithLocalAntifraud(incoming.conversationId, mappedMsg);
+          appendMessageDeduplicated(incoming.conversationId, enrichedMsg, true);
 
           if (
             mappedMsg.sender === 'other' &&
@@ -419,7 +776,16 @@ export function AppNavigator() {
         stompRef.current = null;
       }
     };
-  }, [appendMessageDeduplicated, authSession, hydrateMessageMedia, reloadConversations, route]);
+  }, [
+    appendMessageDeduplicated,
+    currentSessionUserId,
+    enrichMessageWithLocalAntifraud,
+    hydrateMessageMedia,
+    isFacialVerificationMandatory,
+    isSessionCurrent,
+    reloadConversations,
+    route,
+  ]);
 
   // Suporte defensivo ao botão físico Voltar no Android
   useEffect(() => {
@@ -429,7 +795,13 @@ export function AppNavigator() {
         return true;
       }
       if (route === 'facialVerification') {
-        setRoute('onboarding');
+        // Quando obrigatória (pós-cadastro ou pós-login), o botão Voltar do Android não pode pular para a Home
+        if (isFacialVerificationMandatory) {
+          return true;
+        }
+        setActiveTab('profile');
+        setActiveConversationId(null);
+        setRoute('home');
         return true;
       }
       if (route === 'home' && activeTab !== 'discover' && !activeConversationId) {
@@ -439,61 +811,89 @@ export function AppNavigator() {
       return false;
     });
     return () => subscription.remove();
-  }, [activeConversationId, activeTab, route]);
+  }, [activeConversationId, activeTab, isFacialVerificationMandatory, route]);
 
   const isSocialAccount =
     authSession !== null &&
     authSession.authProvider !== undefined &&
     authSession.authProvider !== 'email';
 
+  const requiresPasswordForDelete = authSession?.hasPassword ?? !isSocialAccount;
+
   const handleDeleteAccount = async (password?: string): Promise<void> => {
     if (!authSession) {
       throw new Error('Sua sessão expirou. Entre novamente para excluir sua conta.');
     }
     const currentSession = authSession;
-    await deleteAccountDefinitively(
-      currentSession,
-      isSocialAccount ? undefined : password
-    );
+    await deleteAccountDefinitively(currentSession, password);
     activeSessionRef.current = null;
     myKeyPairRef.current = null;
+    checkedAntifraudIdsRef.current.clear();
     if (stompRef.current) {
       stompRef.current.disconnect();
       stompRef.current = null;
     }
-    await clearLocalChatE2eeData(currentSession.userId);
+    await Promise.allSettled([
+      clearStoredAuthSession(),
+      clearPendingSocialAuth(),
+      clearLocalChatE2eeData(currentSession.userId),
+    ]);
+    clearIcebreakerSessionCache();
     setAuthSession(null);
     setOnboardingData(INITIAL_ONBOARDING_DATA);
     setRemoteDiscoveryProfiles([]);
     setConversations([]);
     setBlockedContacts([]);
     setActiveConversationId(null);
+    setPendingReport(null);
+    setSafetyFeedback(null);
     setWave2Error(null);
     setActiveTab('discover');
     setRoute('splash');
   };
 
-  const handleResetAndExit = () => {
+  const handleResetAndExit = async (): Promise<void> => {
     const currentSession = authSession;
     activeSessionRef.current = null;
     myKeyPairRef.current = null;
+    checkedAntifraudIdsRef.current.clear();
     if (stompRef.current) {
       stompRef.current.disconnect();
       stompRef.current = null;
     }
+    await Promise.allSettled([
+      clearStoredAuthSession(),
+      clearPendingSocialAuth(),
+      clearLocalChatE2eeData(currentSession?.userId),
+      currentSession ? logoutAccount(currentSession) : Promise.resolve(),
+    ]);
+    clearIcebreakerSessionCache();
     setAuthSession(null);
     setOnboardingData(INITIAL_ONBOARDING_DATA);
     setRemoteDiscoveryProfiles([]);
     setConversations([]);
     setBlockedContacts([]);
     setActiveConversationId(null);
+    setPendingReport(null);
+    setSafetyFeedback(null);
     setWave2Error(null);
     setActiveTab('discover');
     setRoute('splash');
-    void clearLocalChatE2eeData(currentSession?.userId);
-    if (currentSession) {
-      void logoutAccount(currentSession);
+  };
+
+  const handleSwitchOnboardingToLogin = async (): Promise<void> => {
+    const orphanSession = authSession;
+    if (orphanSession) {
+      activeSessionRef.current = null;
+      await Promise.allSettled([
+        clearStoredAuthSession(),
+        clearPendingSocialAuth(),
+        logoutAccount(orphanSession),
+      ]);
+      setAuthSession(null);
+      setOnboardingData(INITIAL_ONBOARDING_DATA);
     }
+    setRoute('login');
   };
 
   const handleLikeProfile = async (
@@ -577,10 +977,13 @@ export function AppNavigator() {
             )
           );
           if (!isSessionCurrent(session)) return;
+          const decodedWithLocalGuard = decoded.map((msg) =>
+            enrichMessageWithLocalAntifraud(conversationId, msg)
+          );
           setConversations((prev) =>
             prev.map((conv) => {
               if (conv.id !== conversationId) return conv;
-              const merged = mergeMessagesUnique(decoded, conv.messages);
+              const merged = mergeMessagesUnique(decodedWithLocalGuard, conv.messages);
               const lastMsg = merged[merged.length - 1];
               return {
                 ...conv,
@@ -608,7 +1011,7 @@ export function AppNavigator() {
         }
       })();
     },
-    [authSession, hydrateMessageMedia, isSessionCurrent]
+    [authSession, enrichMessageWithLocalAntifraud, hydrateMessageMedia, isSessionCurrent]
   );
 
   const handleMutualConnection = (
@@ -821,6 +1224,75 @@ export function AppNavigator() {
     })();
   };
 
+  const handleConfirmReport = (reasonCode: ModerationReasonCode, description?: string) => {
+    if (!pendingReport || isSubmittingReport) return;
+    if (!authSession) {
+      setPendingReport(null);
+      setWave2Error('Sua sessão expirou. Entre novamente para registrar uma denúncia.');
+      return;
+    }
+
+    const session = authSession;
+    const target = pendingReport;
+    setReportError(null);
+    setIsSubmittingReport(true);
+
+    void (async () => {
+      try {
+        const report = await createModerationReport(session, {
+          reportedUserId: target.id,
+          conversationId: target.conversationId ?? null,
+          reasonCode,
+          description: description ?? null,
+          confirmedViaModal: true,
+          alsoBlock: true,
+        });
+        if (!isSessionCurrent(session)) return;
+
+        const blockedEntry: BlockedContactMobile = {
+          id: target.id,
+          fullName: target.fullName,
+          age: target.age,
+          city: target.city,
+          photoUrl: target.photoUrl,
+          blockedAt: formatIsoDateToBr(report.createdAt),
+          reason: `Denúncia registrada (${report.auditTicketCode})`,
+        };
+
+        setBlockedContacts((prev) =>
+          prev.some((b) => b.id === blockedEntry.id) ? prev : [blockedEntry, ...prev]
+        );
+        setConversations((prev) => prev.filter((c) => c.profileId !== target.id));
+        setRemoteDiscoveryProfiles((prev) => prev.filter((p) => p.id !== target.id));
+        if (
+          activeConversationIdRef.current &&
+          target.conversationId &&
+          activeConversationIdRef.current === target.conversationId
+        ) {
+          setActiveConversationId(null);
+        }
+        setPendingReport(null);
+        setReportError(null);
+        setWave2Error(null);
+        setSafetyFeedback(
+          `Denúncia registrada (protocolo ${report.auditTicketCode}). A conta de ${target.fullName} entrou em congelamento cautelar para auditoria e foi ocultada das suas conversas e do seu feed.`
+        );
+      } catch (error) {
+        if (!isSessionCurrent(session)) return;
+        setReportError(
+          getFriendlyApiError(
+            error,
+            'Não foi possível registrar sua denúncia agora. Tente novamente em instantes.'
+          )
+        );
+      } finally {
+        if (isSessionCurrent(session)) {
+          setIsSubmittingReport(false);
+        }
+      }
+    })();
+  };
+
   const handleUnblockContact = (profileId: string) => {
     if (!authSession) {
       setWave2Error('Sua sessão expirou. Entre novamente para desbloquear contatos.');
@@ -847,13 +1319,36 @@ export function AppNavigator() {
     })();
   };
 
+  if (isBootstrapping) {
+    return (
+      <SafeAreaView style={[styles.safeArea, { backgroundColor: palette.background }]}>
+        <StatusBar style={isDark ? 'light' : 'dark'} />
+        <View style={styles.bootstrapLoading}>
+          <ActivityIndicator size="large" color={palette.primary} />
+          <Text style={[styles.bootstrapText, { color: palette.textSecondary, fontSize: fs(16) }]}>
+            Carregando seu acesso seguro...
+          </Text>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  const isShowingFacialVerification =
+    route === 'facialVerification' || (route === 'home' && isFacialVerificationMandatory);
+
   return (
-    <SafeAreaView style={[styles.safeArea, { backgroundColor: palette.background }]}>
+    <SafeAreaView
+      edges={isShowingFacialVerification ? [] : ['top', 'right', 'bottom', 'left']}
+      style={[styles.safeArea, { backgroundColor: palette.background }]}
+    >
       <StatusBar style={isDark ? 'light' : 'dark'} />
 
       {route === 'splash' && (
         <SplashWelcomeScreen
-          onCreateAccount={() => setRoute('onboarding')}
+          onCreateAccount={() => {
+            setOnboardingData(INITIAL_ONBOARDING_DATA);
+            setRoute('onboarding');
+          }}
           onLogin={() => setRoute('login')}
         />
       )}
@@ -861,24 +1356,27 @@ export function AppNavigator() {
       {route === 'login' && (
         <LoginScreen
           onBack={() => setRoute('splash')}
-          onGoToRegister={() => setRoute('onboarding')}
-          onLoginSuccess={(contact, session, profile) => {
+          onGoToRegister={() => {
+            setOnboardingData(INITIAL_ONBOARDING_DATA);
+            setRoute('onboarding');
+          }}
+          initialPendingSocialResult={recoveredLoginSocialAuth}
+          initialErrorMessage={recoveredAuthError}
+          onClearInitialSocialState={clearRecoveredSocialState}
+          onLoginSuccess={(contact, session, profile, socialDraft) => {
+            void saveStoredAuthSession(session);
+            activeSessionRef.current = session;
             setAuthSession(session);
-            setOnboardingData((prev) => ({
-              ...prev,
-              contact,
-              fullName: profile?.fullName || prev.fullName || contact.split('@')[0],
-              city: profile?.city || prev.city,
-              selectedHobbies:
-                profile?.hobbies && profile.hobbies.length > 0
-                  ? profile.hobbies
-                  : prev.selectedHobbies,
-              goal: parseGoal(profile?.goal),
-              isFaceVerified: Boolean(profile?.verifiedBadge50plus),
-            }));
+            setOnboardingData(buildOnboardingDataFromAuth(contact, profile, socialDraft));
+            // Qualquer conta (e-mail ou social) sem perfil criado segue para o onboarding (MOB-04)
+            if (!profile) {
+              setRoute('onboarding');
+              return;
+            }
             setActiveTab('discover');
             setActiveConversationId(null);
-            setRoute('home');
+            // RF-11: Todo novo login exige confirmação facial 1:1 (ou cadastro facial se ainda não possui)
+            setRoute(needsMandatoryBiometricGate(session, profile) ? 'facialVerification' : 'home');
           }}
         />
       )}
@@ -886,39 +1384,93 @@ export function AppNavigator() {
       {route === 'onboarding' && (
         <OnboardingFlowScreen
           data={onboardingData}
+          existingSocialSession={authSession}
+          initialPendingSocialAuth={recoveredOnboardingSocialAuth}
+          initialErrorMessage={recoveredAuthError}
+          onClearInitialSocialState={clearRecoveredSocialState}
+          initialStep={
+            authSession
+              ? onboardingData.fullName.trim() && onboardingData.birthDate.trim()
+                ? 3
+                : 2
+              : recoveredOnboardingSocialAuth
+                ? 2
+                : 1
+          }
           onChangeData={setOnboardingData}
-          onExitToSplash={handleResetAndExit}
-          onSwitchToLogin={() => setRoute('login')}
+          onExitToSplash={() => {
+            void handleResetAndExit();
+          }}
+          onSwitchToLogin={() => {
+            void handleSwitchOnboardingToLogin();
+          }}
+          onSessionCreated={(session) => {
+            activeSessionRef.current = session;
+            setAuthSession(session);
+          }}
+          onSocialExistingLogin={(contact, session, profile, socialDraft) => {
+            void saveStoredAuthSession(session);
+            activeSessionRef.current = session;
+            setAuthSession(session);
+            setOnboardingData(buildOnboardingDataFromAuth(contact, profile, socialDraft));
+            if (!profile) {
+              return;
+            }
+            setActiveTab('discover');
+            setActiveConversationId(null);
+            // RF-11: Conta existente via login social também passa pelo portão biométrico 1:1
+            setRoute(needsMandatoryBiometricGate(session, profile) ? 'facialVerification' : 'home');
+          }}
           onCompleteToFacial={(session) => {
+            void saveStoredAuthSession(session);
+            activeSessionRef.current = session;
             setAuthSession(session);
             setRoute('facialVerification');
           }}
         />
       )}
 
-      {route === 'facialVerification' && (
+      {(route === 'facialVerification' ||
+        (route === 'home' && isFacialVerificationMandatory)) && (
         <FacialVerificationFlowScreen
           session={authSession}
           firstName={onboardingData.fullName.trim().split(/\s+/)[0] || 'Usuário'}
-          onBack={() => setRoute('onboarding')}
-          onSkipForLater={() => {
-            setActiveTab('discover');
-            setActiveConversationId(null);
-            setRoute('home');
+          mandatory={isFacialVerificationMandatory}
+          initialEnrolled={onboardingData.isFaceVerified}
+          onBack={
+            isFacialVerificationMandatory
+              ? undefined
+              : () => {
+                  setActiveTab('profile');
+                  setActiveConversationId(null);
+                  setRoute('home');
+                }
+          }
+          onLogout={() => {
+            void handleResetAndExit();
           }}
           onVerificationComplete={(selfieUri) => {
-            setOnboardingData((prev) => ({
-              ...prev,
-              verifiedSelfieUri: selfieUri,
-            }));
-            setActiveTab('discover');
-            setActiveConversationId(null);
-            setRoute('home');
+            void (async () => {
+              const current = activeSessionRef.current ?? authSession;
+              if (current) {
+                const verifiedSession = await markSessionBiometricVerified(current);
+                activeSessionRef.current = verifiedSession;
+                setAuthSession(verifiedSession);
+              }
+              setOnboardingData((prev) => ({
+                ...prev,
+                isFaceVerified: true,
+                verifiedSelfieUri: selfieUri,
+              }));
+              setActiveTab('discover');
+              setActiveConversationId(null);
+              setRoute('home');
+            })();
           }}
         />
       )}
 
-      {route === 'home' && (
+      {route === 'home' && !isFacialVerificationMandatory && (
         <View style={styles.mainShell}>
           {wave2Error ? (
             <View
@@ -960,12 +1512,64 @@ export function AppNavigator() {
             </View>
           ) : null}
 
+          {safetyFeedback ? (
+            <View
+              accessibilityRole="alert"
+              style={[
+                styles.errorBanner,
+                {
+                  backgroundColor: palette.verifiedBg,
+                  borderBottomColor: palette.verifiedText,
+                },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.errorBannerText,
+                  { color: palette.verifiedText, fontSize: fs(14) },
+                ]}
+              >
+                {safetyFeedback}
+              </Text>
+              <TouchableOpacity
+                onPress={() => setSafetyFeedback(null)}
+                accessibilityRole="button"
+                accessibilityLabel="Fechar aviso de segurança"
+                style={[
+                  styles.errorDismissBtn,
+                  { borderColor: palette.verifiedText },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.errorDismissText,
+                    { color: palette.verifiedText, fontSize: fs(13) },
+                  ]}
+                >
+                  Fechar
+                </Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
+
           {activeConversation ? (
             <ChatThreadScreen
               conversation={activeConversation}
               onBackToList={() => setActiveConversationId(null)}
               onSendMessage={handleSendMessage}
               onBlockContact={handleBlockContact}
+              onReportContact={(conv, suggestedRiskLabel) =>
+                setPendingReport({
+                  id: conv.profileId,
+                  fullName: conv.fullName,
+                  age: conv.age,
+                  city: conv.city,
+                  photoUrl: conv.photoUrl,
+                  conversationId: conv.id,
+                  defaultReasonCode: mapRiskLabelToDefaultReason(suggestedRiskLabel),
+                })
+              }
+              icebreakerFetcher={icebreakerFetcher}
             />
           ) : (
             <>
@@ -981,6 +1585,16 @@ export function AppNavigator() {
                     errorMessage={wave2Error}
                     onLikeProfile={handleLikeProfile}
                     onPassProfile={handlePassProfile}
+                    onReportProfile={(profile) =>
+                      setPendingReport({
+                        id: profile.id,
+                        fullName: profile.fullName,
+                        age: profile.age,
+                        city: profile.city,
+                        photoUrl: profile.photoUrl,
+                        defaultReasonCode: 'FAKE_PROFILE',
+                      })
+                    }
                     onRefreshProfiles={() => {
                       if (authSession) {
                         void reloadDiscovery(authSession);
@@ -1001,10 +1615,17 @@ export function AppNavigator() {
                   <HomePlaceholderScreen
                     userData={onboardingData}
                     isSocialAccount={isSocialAccount}
+                    requiresPasswordForDelete={requiresPasswordForDelete}
                     blockedContacts={blockedContacts}
                     onUnblockContact={handleUnblockContact}
                     onRepeatFacialVerification={() => setRoute('facialVerification')}
-                    onSignOut={handleResetAndExit}
+                    onExportLgpdData={async () => {
+                      if (!authSession) return null;
+                      return fetchLgpdDataExport(authSession);
+                    }}
+                    onSignOut={() => {
+                      void handleResetAndExit();
+                    }}
                     onDeleteAccount={handleDeleteAccount}
                   />
                 )}
@@ -1020,6 +1641,21 @@ export function AppNavigator() {
               />
             </>
           )}
+
+          <ReportContactModalRF12
+            visible={pendingReport !== null}
+            contactName={pendingReport?.fullName ?? ''}
+            defaultReasonCode={pendingReport?.defaultReasonCode ?? 'MONEY_OR_PIX_REQUEST'}
+            isSubmitting={isSubmittingReport}
+            errorMessage={reportError}
+            onConfirm={handleConfirmReport}
+            onCancel={() => {
+              if (!isSubmittingReport) {
+                setPendingReport(null);
+                setReportError(null);
+              }
+            }}
+          />
         </View>
       )}
     </SafeAreaView>
@@ -1029,6 +1665,17 @@ export function AppNavigator() {
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
+  },
+  bootstrapLoading: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 24,
+    gap: 14,
+  },
+  bootstrapText: {
+    fontWeight: '600',
+    textAlign: 'center',
   },
   mainShell: {
     flex: 1,

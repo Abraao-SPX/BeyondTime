@@ -133,25 +133,50 @@ class AuthControllerIntegrationTest {
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + authResponse.accessToken()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.email", is("helena.aracaju@beyondtime.com.br")))
-                .andExpect(jsonPath("$.role", is("USER")));
+                .andExpect(jsonPath("$.role", is("USER")))
+                .andExpect(jsonPath("$.hasPassword", is(true)));
 
         LoginRequest loginRequest = new LoginRequest(
                 "helena.aracaju@beyondtime.com.br",
                 "HelenaSergipe2026!"
         );
 
-        mockMvc.perform(post("/api/v1/auth/login")
+        MvcResult loginResult = mockMvc.perform(post("/api/v1/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(loginRequest)))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.authProvider", is("email")))
+                .andExpect(jsonPath("$.hasPassword", is(true)))
                 .andExpect(jsonPath("$.accessToken", notNullValue()))
-                .andExpect(jsonPath("$.refreshExpiresInSeconds", is((int) ONE_YEAR_IN_SECONDS)));
+                .andExpect(jsonPath("$.refreshExpiresInSeconds", is((int) ONE_YEAR_IN_SECONDS)))
+                .andReturn();
+        AuthResponse loginAuth = objectMapper.readValue(
+                loginResult.getResponse().getContentAsString(), AuthResponse.class);
 
+        // 1. Logout legítimo na sessão de login encerra refresh token e auth_session
+        mockMvc.perform(post("/api/v1/auth/logout")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + loginAuth.accessToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(new LogoutRequest(loginAuth.refreshToken()))))
+                .andExpect(status().isNoContent());
+
+        mockMvc.perform(post("/api/v1/auth/refresh")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(new RefreshTokenRequest(loginAuth.refreshToken()))))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(get("/api/v1/auth/me")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + loginAuth.accessToken()))
+                .andExpect(status().isUnauthorized());
+
+        // 2. Rotação de refresh token e detecção de reuso (revoga todas as sessões ativas no banco)
         RefreshTokenRequest refreshRequest = new RefreshTokenRequest(authResponse.refreshToken());
         MvcResult refreshResult = mockMvc.perform(post("/api/v1/auth/refresh")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(refreshRequest)))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.authProvider", is("email")))
+                .andExpect(jsonPath("$.hasPassword", is(true)))
                 .andExpect(jsonPath("$.accessToken", notNullValue()))
                 .andExpect(jsonPath("$.refreshToken", notNullValue()))
                 .andExpect(jsonPath("$.refreshExpiresInSeconds", is((int) ONE_YEAR_IN_SECONDS)))
@@ -167,15 +192,13 @@ class AuthControllerIntegrationTest {
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code", is("EXPIRED_OR_REVOKED_REFRESH_TOKEN")));
 
-        mockMvc.perform(post("/api/v1/auth/logout")
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + rotatedAuth.accessToken())
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(new LogoutRequest(rotatedAuth.refreshToken()))))
-                .andExpect(status().isNoContent());
-
         mockMvc.perform(post("/api/v1/auth/refresh")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(new RefreshTokenRequest(rotatedAuth.refreshToken()))))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(get("/api/v1/auth/me")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + rotatedAuth.accessToken()))
                 .andExpect(status().isUnauthorized());
     }
 
@@ -525,7 +548,9 @@ class AuthControllerIntegrationTest {
         assertThat(lgpdRequests).hasSize(1);
         LgpdDataRequest auditReq = lgpdRequests.get(0);
         assertThat(auditReq.getRequestType()).isEqualTo("DEFINITIVE_ACCOUNT_DELETION");
-        assertThat(auditReq.getStatus()).isEqualTo("COMPLETED");
+        // SEC-ALTA-02 Outbox: inicia em PROCESSING quando o microserviço biométrico remoto está offline
+        // e avança para COMPLETED assim que o DELETE biométrico é confirmado (200/404).
+        assertThat(auditReq.getStatus()).isIn("PROCESSING", "COMPLETED");
         assertThat(auditReq.isConfirmedViaDefensiveModal()).isTrue();
     }
 
@@ -543,6 +568,23 @@ class AuthControllerIntegrationTest {
                         .content(objectMapper.writeValueAsString(registerRequest)))
                 .andExpect(status().isCreated());
 
+        // Google com emailVerified=true NÃO deve auto-vincular silenciosamente sobre conta local (BE-01)
+        when(firebaseTokenVerifierService.verify(eq("verified-google-over-local-token")))
+                .thenReturn(new FirebaseTokenClaims(
+                        "attacker-google-uid-888",
+                        "local.seguro@beyondtime.com.br",
+                        true,
+                        "Verified Google",
+                        OAuthProvider.GOOGLE
+                ));
+
+        mockMvc.perform(post("/api/v1/auth/social")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(new SocialLoginRequest("verified-google-over-local-token", null))))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code", is("LOCAL_ACCOUNT_EXISTS_LINK_REQUIRED")));
+
+        // Facebook com emailVerified=false sobre conta local também retorna 409 LOCAL_ACCOUNT_EXISTS_LINK_REQUIRED
         when(firebaseTokenVerifierService.verify(eq("unverified-email-social-token")))
                 .thenReturn(new FirebaseTokenClaims(
                         "attacker-fb-uid-999",
@@ -555,8 +597,129 @@ class AuthControllerIntegrationTest {
         mockMvc.perform(post("/api/v1/auth/social")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(new SocialLoginRequest("unverified-email-social-token", null))))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code", is("LOCAL_ACCOUNT_EXISTS_LINK_REQUIRED")));
+    }
+
+    @Test
+    void shouldRejectCrossProviderAutoLinkingBetweenGoogleAndFacebook() throws Exception {
+        // Cria conta Google existente
+        User googleUser = userRepository.save(new User(
+                "cross.provider@beyondtime.com.br",
+                null,
+                null,
+                LocalDate.now(AgeValidator.SERGIPE_ZONE).minusYears(60)
+        ));
+        oauthAccountRepository.save(new UserOAuthAccount(googleUser, OAuthProvider.GOOGLE, "google-uid-cross-1"));
+
+        // Facebook (emailVerified=false) tentando acessar e-mail já cadastrado com Google -> 409 ACCOUNT_EXISTS_WITH_DIFFERENT_PROVIDER
+        when(firebaseTokenVerifierService.verify(eq("fb-over-google-token")))
+                .thenReturn(new FirebaseTokenClaims(
+                        "fb-uid-cross-1",
+                        "cross.provider@beyondtime.com.br",
+                        false,
+                        "Facebook Cross",
+                        OAuthProvider.FACEBOOK
+                ));
+
+        mockMvc.perform(post("/api/v1/auth/social")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(new SocialLoginRequest("fb-over-google-token", null))))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code", is("ACCOUNT_EXISTS_WITH_DIFFERENT_PROVIDER")));
+
+        // Cria conta Facebook existente
+        User fbUser = userRepository.save(new User(
+                "fb.original@beyondtime.com.br",
+                null,
+                null,
+                LocalDate.now(AgeValidator.SERGIPE_ZONE).minusYears(62)
+        ));
+        oauthAccountRepository.save(new UserOAuthAccount(fbUser, OAuthProvider.FACEBOOK, "fb-uid-orig-1"));
+
+        // Google (emailVerified=true) tentando acessar e-mail já cadastrado com Facebook -> 409 ACCOUNT_EXISTS_WITH_DIFFERENT_PROVIDER (evita pre-account takeover)
+        when(firebaseTokenVerifierService.verify(eq("google-over-fb-token")))
+                .thenReturn(new FirebaseTokenClaims(
+                        "google-uid-over-fb-1",
+                        "fb.original@beyondtime.com.br",
+                        true,
+                        "Google Over FB",
+                        OAuthProvider.GOOGLE
+                ));
+
+        mockMvc.perform(post("/api/v1/auth/social")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(new SocialLoginRequest("google-over-fb-token", null))))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code", is("ACCOUNT_EXISTS_WITH_DIFFERENT_PROVIDER")));
+    }
+
+    @Test
+    void shouldRejectNewGoogleAccountWhenEmailIsNotVerified() throws Exception {
+        when(firebaseTokenVerifierService.verify(eq("unverified-new-google-token")))
+                .thenReturn(new FirebaseTokenClaims(
+                        "unverified-google-uid-777",
+                        "nao.verificado@beyondtime.com.br",
+                        false,
+                        "Google Unverified",
+                        OAuthProvider.GOOGLE
+                ));
+
+        LocalDate birthDate = LocalDate.now(AgeValidator.SERGIPE_ZONE).minusYears(57);
+        mockMvc.perform(post("/api/v1/auth/social")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(new SocialLoginRequest("unverified-new-google-token", birthDate))))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code", is("EMAIL_NOT_VERIFIED_BY_PROVIDER")));
+    }
+
+    @Test
+    void shouldRejectChangePasswordForSocialAccountWithoutLocalPassword() throws Exception {
+        when(firebaseTokenVerifierService.verify(eq("social-changepw-token")))
+                .thenReturn(new FirebaseTokenClaims(
+                        "social-changepw-uid-600",
+                        "social.semsenha@beyondtime.com.br",
+                        true,
+                        "Social Sem Senha",
+                        OAuthProvider.GOOGLE
+                ));
+
+        LocalDate birthDate = LocalDate.now(AgeValidator.SERGIPE_ZONE).minusYears(56);
+        MvcResult socialResult = mockMvc.perform(post("/api/v1/auth/social")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(new SocialLoginRequest("social-changepw-token", birthDate))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.authProvider", is("google")))
+                .andExpect(jsonPath("$.hasPassword", is(false)))
+                .andReturn();
+
+        AuthResponse socialAuth = objectMapper.readValue(
+                socialResult.getResponse().getContentAsString(), AuthResponse.class);
+
+        mockMvc.perform(get("/api/v1/auth/me")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + socialAuth.accessToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.hasPassword", is(false)));
+
+        mockMvc.perform(post("/api/v1/auth/refresh")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(new RefreshTokenRequest(socialAuth.refreshToken()))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.authProvider", is("google")))
+                .andExpect(jsonPath("$.hasPassword", is(false)));
+
+        ChangePasswordRequest changeReq = new ChangePasswordRequest(
+                "QualquerSenha123!",
+                "NovaSenhaForte2026!",
+                "NovaSenhaForte2026!"
+        );
+
+        mockMvc.perform(patch("/api/v1/auth/change-password")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + socialAuth.accessToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(changeReq)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code", is("SOCIAL_ACCOUNT_NO_LOCAL_PASSWORD")));
     }
 
     @Test
@@ -651,6 +814,8 @@ class AuthControllerIntegrationTest {
                         .content(objectMapper.writeValueAsString(new SocialLoginRequest("valid-google-id-token", null))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.email", is("soc.existente@beyondtime.com.br")))
+                .andExpect(jsonPath("$.authProvider", is("google")))
+                .andExpect(jsonPath("$.hasPassword", is(false)))
                 .andExpect(jsonPath("$.accessToken", notNullValue()))
                 .andExpect(jsonPath("$.refreshToken", notNullValue()));
         long durationGoogle = System.currentTimeMillis() - startGoogle;
@@ -665,6 +830,8 @@ class AuthControllerIntegrationTest {
                         .content(objectMapper.writeValueAsString(new SocialLoginRequest("valid-facebook-id-token", null))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.email", is("soc.existente@beyondtime.com.br")))
+                .andExpect(jsonPath("$.authProvider", is("facebook")))
+                .andExpect(jsonPath("$.hasPassword", is(false)))
                 .andExpect(jsonPath("$.accessToken", notNullValue()));
     }
 

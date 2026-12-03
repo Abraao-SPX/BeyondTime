@@ -1,57 +1,88 @@
-import React, { useState } from 'react';
-import { Image, ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AccessibleButton } from '../components/AccessibleButton';
 import {
   ArrowRightIcon,
   CameraIcon,
   CheckIcon,
-  RefreshIcon,
   ShieldCheckIcon,
 } from '../components/Icons';
 import { OnboardingHeader } from '../components/OnboardingHeader';
 import { useTheme } from '../theme/ThemeContext';
-import type { AuthSession } from '../services/authService';
+import {
+  fetchMyBiometricEnrollmentStatus,
+  type AuthSession,
+} from '../services/authService';
 import FaceCaptureScreen from './FaceCaptureScreen';
 
 interface FacialVerificationFlowScreenProps {
   session?: AuthSession | null;
   firstName?: string;
-  onBack: () => void;
-  onSkipForLater: () => void;
+  /** Quando true (pós-cadastro ou pós-login), bloqueia entrada na Home até aprovar RF-11 (sem botão de pular). */
+  mandatory?: boolean;
+  /** Dica inicial se o perfil já possui Selo de Verificado 50+ cadastrado. */
+  initialEnrolled?: boolean;
+  /** Disponível apenas no fluxo opcional (ex.: refazer biometria dentro de Meu Perfil). */
+  onBack?: () => void;
+  /** Saída segura quando a verificação é obrigatória (volta para a tela inicial encerrando a sessão). */
+  onLogout?: () => void;
   onVerificationComplete: (selfieUri: string | null) => void;
 }
 
-type FacialStage = 'intro' | 'camera' | 'review' | 'completed';
+type FacialStage = 'intro' | 'camera' | 'completed';
 
 /**
- * Fluxo de Reconhecimento Facial (Telas 08, 09 e 10 do Figma):
- * - Tela 08: Introdução acolhedora ("Vamos confirmar que é você")
- * - Câmera Biométrica Real: Reutiliza integralmente FaceCaptureScreen.tsx (MiniFASNet + SFace)
- * - Tela 09: Revisão da foto capturada ("Ficou boa assim?")
- * - Tela 10: Verificação Concluída ("Tudo certo, seu perfil está verificado.")
+ * RF-11 — Fluxo Oficial de Verificação Facial Biométrica no Mobile (alinhado 100% ao Site):
+ * - Consulta automaticamente no backend Java se o usuário já tem biometria cadastrada
+ *   (sem nunca exibir escolha manual entre "Cadastrar" e "Reconhecer").
+ * - No fluxo obrigatório (pós-cadastro e pós-login), não há botão de pular ("Fazer isso mais tarde").
+ * - Ao tocar no botão principal, abre direto a câmera limpa com contagem regressiva 3s e flashes ΔRGB.
  */
 export function FacialVerificationFlowScreen({
   session,
   firstName,
+  mandatory = true,
+  initialEnrolled = false,
   onBack,
-  onSkipForLater,
+  onLogout,
   onVerificationComplete,
 }: FacialVerificationFlowScreenProps) {
   const { palette, fs } = useTheme();
+  const insets = useSafeAreaInsets();
 
   const [stage, setStage] = useState<FacialStage>('intro');
   const [capturedUri, setCapturedUri] = useState<string | null>(null);
+  const [isAlreadyEnrolled, setIsAlreadyEnrolled] = useState<boolean>(initialEnrolled);
+
+  useEffect(() => {
+    setIsAlreadyEnrolled(initialEnrolled);
+  }, [initialEnrolled]);
+
+  // Consulta silenciosa via backend Java (/api/v1/profiles/me/biometrics/enrollment-status)
+  useEffect(() => {
+    let cancelled = false;
+    if (!session?.accessToken) return;
+    fetchMyBiometricEnrollmentStatus(session)
+      .then((enrolled) => {
+        if (!cancelled) {
+          setIsAlreadyEnrolled(enrolled);
+        }
+      })
+      .catch(() => {
+        // Mantém estado inicial caso a consulta auxiliar falhe; o backend sempre decide no submit-video
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [session]);
 
   if (stage === 'camera') {
     return (
       <FaceCaptureScreen
         session={session}
-        defaultFirstName={firstName}
-        defaultMode="REGISTER"
+        isAlreadyEnrolled={isAlreadyEnrolled}
         onCancel={() => setStage('intro')}
-        onCapturedPreview={(uri) => {
-          setCapturedUri(uri);
-        }}
         onVerified={(photoUri) => {
           setCapturedUri(photoUri);
           setStage('completed');
@@ -60,32 +91,68 @@ export function FacialVerificationFlowScreen({
     );
   }
 
+  const displayName = firstName && firstName.trim() ? firstName.trim() : null;
+
   return (
-    <View style={[styles.container, { backgroundColor: palette.background }]}>
-      {stage !== 'completed' ? (
-        <OnboardingHeader
-          onBack={() => {
-            if (stage === 'review') setStage('intro');
-            else onBack();
-          }}
-          backLabel="Voltar"
-        />
+    <View
+      style={[
+        styles.container,
+        {
+          backgroundColor: palette.background,
+          paddingTop: insets.top,
+          paddingBottom: insets.bottom,
+        },
+      ]}
+    >
+      {stage === 'intro' && !mandatory && onBack ? (
+        <OnboardingHeader onBack={onBack} backLabel="Voltar" />
       ) : (
-        <View style={styles.completedTopSpacer} />
+        <View style={styles.topSpacer} />
       )}
 
       <ScrollView
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        {/* TELA 08 — INTRODUÇÃO VERIFICAÇÃO FACIAL */}
+        {/* INTRODUÇÃO — VERIFICAÇÃO FACIAL OBRIGATÓRIA RF-11 */}
         {stage === 'intro' && (
           <View style={styles.stageBlock}>
+            {mandatory && (
+              <View
+                style={[
+                  styles.mandatoryBadge,
+                  { backgroundColor: palette.primarySoft, borderColor: palette.primary },
+                ]}
+              >
+                <ShieldCheckIcon size={16} color={palette.primaryText} />
+                <Text
+                  style={[
+                    styles.mandatoryBadgeText,
+                    { color: palette.primaryText, fontSize: fs(13) },
+                  ]}
+                >
+                  Etapa obrigatória de segurança
+                </Text>
+              </View>
+            )}
+
             <Text style={[styles.title, { color: palette.textPrimary, fontSize: fs(26) }]}>
-              Vamos confirmar que é <Text style={{ color: palette.primaryText }}>você</Text>
+              {isAlreadyEnrolled ? (
+                <>
+                  {displayName ? `Olá de volta, ${displayName}! ` : 'Olá de volta! '}
+                  Confirme seu <Text style={{ color: palette.primaryText }}>rosto</Text> para entrar
+                </>
+              ) : (
+                <>
+                  Vamos confirmar que é <Text style={{ color: palette.primaryText }}>você</Text>
+                </>
+              )}
             </Text>
+
             <Text style={[styles.subtitle, { color: palette.textSecondary, fontSize: fs(16) }]}>
-              Uma selfie rápida ajuda a manter o BeyondTime mais seguro para todos.
+              {isAlreadyEnrolled
+                ? 'Por segurança contra golpes e acessos indevidos, faça uma rápida confirmação pela câmera frontal para liberar sua conta.'
+                : 'Para proteger toda a comunidade 50+, faça uma rápida verificação pela câmera frontal para receber seu Selo de Verificado 50+ e entrar.'}
             </Text>
 
             <View
@@ -107,107 +174,30 @@ export function FacialVerificationFlowScreen({
                 ✓ Fique de frente e sem óculos escuros ou chapéu.
               </Text>
               <Text style={[styles.tipItem, { color: palette.textSecondary, fontSize: fs(15) }]}>
-                ✓ Esta foto serve só para confirmação e nunca aparece no seu perfil.
+                ✓ A tela vai piscar cores suaves por poucos segundos — nada aparece no seu perfil.
               </Text>
             </View>
 
             <View style={styles.actions}>
               <AccessibleButton
-                label="Tirar minha foto agora"
+                label={isAlreadyEnrolled ? 'Confirmar meu rosto' : 'Iniciar verificação facial'}
                 variant="primary"
                 onPress={() => setStage('camera')}
                 iconLeft={<CameraIcon size={20} color={palette.textOnPrimary} />}
               />
-              <AccessibleButton
-                label="Fazer isso mais tarde"
-                variant="ghost"
-                onPress={onSkipForLater}
-              />
-            </View>
-          </View>
-        )}
 
-        {/* TELA 09 — REVISÃO DA FOTO FACIAL */}
-        {stage === 'review' && (
-          <View style={styles.stageBlock}>
-            <Text style={[styles.title, { color: palette.textPrimary, fontSize: fs(26) }]}>
-              Ficou <Text style={{ color: palette.primaryText }}>boa</Text> assim?
-            </Text>
-            <Text style={[styles.subtitle, { color: palette.textSecondary, fontSize: fs(16) }]}>
-              Confira se o seu rosto aparece com clareza antes de confirmar.
-            </Text>
-
-            <View
-              style={[
-                styles.reviewCard,
-                { backgroundColor: palette.surface, borderColor: palette.border },
-              ]}
-            >
-              {capturedUri ? (
-                <Image
-                  source={{ uri: capturedUri }}
-                  style={styles.reviewPhoto}
-                  accessibilityLabel="Prévia da selfie capturada"
+              {mandatory && onLogout && (
+                <AccessibleButton
+                  label="Sair da conta"
+                  variant="outline"
+                  onPress={onLogout}
                 />
-              ) : (
-                <View
-                  style={[
-                    styles.reviewPhotoPlaceholder,
-                    { backgroundColor: palette.primarySoft },
-                  ]}
-                >
-                  <ShieldCheckIcon size={44} color={palette.primaryText} />
-                </View>
               )}
-
-              <View
-                style={[
-                  styles.statusPill,
-                  { backgroundColor: palette.verifiedBg, borderColor: palette.verifiedText },
-                ]}
-              >
-                <CheckIcon size={16} color={palette.verifiedText} />
-                <Text
-                  style={[
-                    styles.statusPillText,
-                    { color: palette.verifiedText, fontSize: fs(14) },
-                  ]}
-                >
-                  Rosto nítido e bem iluminado
-                </Text>
-              </View>
-            </View>
-
-            <View
-              style={[
-                styles.privacyNote,
-                { backgroundColor: palette.primarySoft, borderColor: palette.border },
-              ]}
-            >
-              <ShieldCheckIcon size={20} color={palette.primaryText} />
-              <Text style={[styles.privacyText, { color: palette.textSecondary, fontSize: fs(15) }]}>
-                Esta foto serve só para confirmação e nunca aparece no seu perfil.
-              </Text>
-            </View>
-
-            <View style={styles.actions}>
-              <AccessibleButton
-                label="Sim, usar esta foto"
-                variant="primary"
-                onPress={() => setStage('completed')}
-                iconLeft={<CheckIcon size={20} color={palette.textOnPrimary} />}
-              />
-              <AccessibleButton
-                label="Tirar outra foto"
-                variant="outline"
-                onPress={() => setStage('camera')}
-                iconLeft={<RefreshIcon size={20} color={palette.primaryText} />}
-              />
             </View>
           </View>
         )}
 
-        {/* TELA 10 — VERIFICAÇÃO CONCLUÍDA */}
+        {/* VERIFICAÇÃO CONCLUÍDA */}
         {stage === 'completed' && (
           <View style={styles.completedBlock}>
             <View
@@ -226,8 +216,17 @@ export function FacialVerificationFlowScreen({
                 { color: palette.textPrimary, fontSize: fs(26) },
               ]}
             >
-              Tudo certo, seu perfil está{' '}
-              <Text style={{ color: palette.verifiedText }}>verificado</Text>.
+              {isAlreadyEnrolled ? (
+                <>
+                  Identidade <Text style={{ color: palette.verifiedText }}>confirmada</Text> com
+                  sucesso!
+                </>
+              ) : (
+                <>
+                  Tudo certo, seu perfil está{' '}
+                  <Text style={{ color: palette.verifiedText }}>verificado</Text>.
+                </>
+              )}
             </Text>
 
             <View
@@ -244,7 +243,7 @@ export function FacialVerificationFlowScreen({
                     { color: palette.verifiedText, fontSize: fs(14) },
                   ]}
                 >
-                  Perfil verificado
+                  Selo de Verificado 50+
                 </Text>
               </View>
 
@@ -254,8 +253,9 @@ export function FacialVerificationFlowScreen({
                   { color: palette.textSecondary, fontSize: fs(16) },
                 ]}
               >
-                Agora as outras pessoas sabem que você é real. Isso traz mais tranquilidade
-                para cada conversa.
+                {isAlreadyEnrolled
+                  ? 'Seu acesso está protegido. Agora você pode continuar suas conversas com tranquilidade.'
+                  : 'Agora as outras pessoas sabem que você é real. Isso traz mais tranquilidade para cada conversa.'}
               </Text>
             </View>
 
@@ -265,12 +265,12 @@ export function FacialVerificationFlowScreen({
                 { color: palette.textSecondary, fontSize: fs(15) },
               ]}
             >
-              Tudo pronto para começar no seu ritmo.
+              Tudo pronto para continuar no seu ritmo.
             </Text>
 
             <View style={styles.actionsFullWidth}>
               <AccessibleButton
-                label="Começar a conhecer pessoas"
+                label={isAlreadyEnrolled ? 'Entrar no BeyondTime' : 'Começar a conhecer pessoas'}
                 variant="primary"
                 onPress={() => onVerificationComplete(capturedUri)}
                 iconRight={<ArrowRightIcon size={20} color={palette.textOnPrimary} />}
@@ -287,8 +287,8 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
   },
-  completedTopSpacer: {
-    height: 36,
+  topSpacer: {
+    height: 24,
   },
   scrollContent: {
     flexGrow: 1,
@@ -298,6 +298,19 @@ const styles = StyleSheet.create({
   },
   stageBlock: {
     gap: 18,
+  },
+  mandatoryBadge: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 20,
+    borderWidth: 1,
+  },
+  mandatoryBadgeText: {
+    fontWeight: '700',
   },
   title: {
     fontWeight: '700',
@@ -310,7 +323,7 @@ const styles = StyleSheet.create({
     lineHeight: 24,
   },
   ovalPreviewBox: {
-    height: 250,
+    height: 230,
     borderRadius: 22,
     borderWidth: 1.5,
     alignItems: 'center',
@@ -319,9 +332,9 @@ const styles = StyleSheet.create({
     gap: 16,
   },
   dashedOval: {
-    width: 122,
-    height: 158,
-    borderRadius: 65,
+    width: 116,
+    height: 148,
+    borderRadius: 60,
     borderWidth: 2,
     borderStyle: 'dashed',
   },
@@ -342,49 +355,6 @@ const styles = StyleSheet.create({
   actions: {
     gap: 12,
     marginTop: 6,
-  },
-  reviewCard: {
-    borderRadius: 22,
-    borderWidth: 1.5,
-    padding: 18,
-    alignItems: 'center',
-    gap: 14,
-  },
-  reviewPhoto: {
-    width: 180,
-    height: 210,
-    borderRadius: 18,
-  },
-  reviewPhotoPlaceholder: {
-    width: 180,
-    height: 210,
-    borderRadius: 18,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  statusPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 20,
-    borderWidth: 1,
-  },
-  statusPillText: {
-    fontWeight: '700',
-  },
-  privacyNote: {
-    borderRadius: 16,
-    borderWidth: 1,
-    padding: 14,
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 10,
-  },
-  privacyText: {
-    flex: 1,
-    lineHeight: 22,
   },
   completedBlock: {
     flex: 1,
