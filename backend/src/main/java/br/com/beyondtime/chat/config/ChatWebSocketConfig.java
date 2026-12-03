@@ -1,11 +1,16 @@
 package br.com.beyondtime.chat.config;
 
+import br.com.beyondtime.auth.domain.AuthSession;
 import br.com.beyondtime.auth.domain.User;
+import br.com.beyondtime.auth.repository.AuthSessionRepository;
 import br.com.beyondtime.auth.repository.UserRepository;
+import br.com.beyondtime.shared.security.AuthSessionPrincipalSnapshot;
 import br.com.beyondtime.shared.security.AuthenticatedUser;
 import br.com.beyondtime.shared.security.JwtService;
+import br.com.beyondtime.shared.security.MandatoryAccountComplianceService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.messaging.Message;
@@ -21,6 +26,7 @@ import org.springframework.web.socket.config.annotation.StompEndpointRegistry;
 import org.springframework.web.socket.config.annotation.WebSocketMessageBrokerConfigurer;
 import org.springframework.web.socket.config.annotation.WebSocketTransportRegistration;
 
+import java.time.OffsetDateTime;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
@@ -42,18 +48,40 @@ public class ChatWebSocketConfig implements WebSocketMessageBrokerConfigurer {
 
     private final JwtService jwtService;
     private final UserRepository userRepository;
+    private final AuthSessionRepository authSessionRepository;
+    private final MandatoryAccountComplianceService complianceService;
     private final String[] allowedOrigins;
 
+    @Autowired
     public ChatWebSocketConfig(
             JwtService jwtService,
             UserRepository userRepository,
+            AuthSessionRepository authSessionRepository,
+            MandatoryAccountComplianceService complianceService,
             @Value("${beyondtime.security.cors.allowed-origins:http://localhost:3000,http://localhost:5173,http://localhost:8081,http://localhost:8085,http://127.0.0.1:8085,https://bytime.me,https://www.bytime.me}") String allowedOriginsCsv) {
         this.jwtService = jwtService;
         this.userRepository = userRepository;
+        this.authSessionRepository = authSessionRepository;
+        this.complianceService = complianceService;
         this.allowedOrigins = Arrays.stream(allowedOriginsCsv.split(","))
                 .map(String::trim)
                 .filter(s -> !s.isEmpty())
                 .toArray(String[]::new);
+    }
+
+    public ChatWebSocketConfig(
+            JwtService jwtService,
+            UserRepository userRepository,
+            MandatoryAccountComplianceService complianceService,
+            String allowedOriginsCsv) {
+        this(jwtService, userRepository, null, complianceService, allowedOriginsCsv);
+    }
+
+    public ChatWebSocketConfig(
+            JwtService jwtService,
+            UserRepository userRepository,
+            String allowedOriginsCsv) {
+        this(jwtService, userRepository, null, null, allowedOriginsCsv);
     }
 
     @Override
@@ -105,14 +133,41 @@ public class ChatWebSocketConfig implements WebSocketMessageBrokerConfigurer {
                         log.warn("[BeyondTime Chat STOMP] Conexão rejeitada: JWT inválido.");
                         throw new IllegalArgumentException("Token JWT inválido ou expirado para conexão STOMP.");
                     }
-                    boolean active = userRepository.findById(user.userId())
-                            .map(User::isActive)
-                            .orElse(false);
-                    if (!active) {
-                        log.warn("[BeyondTime Chat STOMP] Conexão rejeitada: usuário inativo ou excluído.");
-                        throw new IllegalArgumentException("Conta inativa ou excluída não pode conectar ao chat.");
+
+                    if (complianceService != null) {
+                        MandatoryAccountComplianceService.ComplianceReport report = complianceService.evaluate(user);
+                        if (report == null) {
+                            if (!complianceService.isCompliant(user)) {
+                                log.warn("[BeyondTime Chat STOMP] Conexão rejeitada: requisitos obrigatórios pendentes para userId={}.", user.userId());
+                                throw new IllegalArgumentException("Conclua perfil, hobbies e reconhecimento facial obrigatório antes de conectar ao chat.");
+                            }
+                        } else if ("ACCOUNT_NOT_ACTIVE".equals(report.primaryBlockingCode())) {
+                            log.warn("[BeyondTime Chat STOMP] Conexão rejeitada: usuário inativo ou excluído.");
+                            throw new IllegalArgumentException("Conta inativa ou excluída não pode conectar ao chat.");
+                        } else if (!report.mandatoryComplianceMet()) {
+                            log.warn("[BeyondTime Chat STOMP] Conexão rejeitada: requisitos obrigatórios pendentes para userId={}.", user.userId());
+                            throw new IllegalArgumentException("Conclua perfil, hobbies e reconhecimento facial obrigatório antes de conectar ao chat.");
+                        }
+                    } else {
+                        boolean active = userRepository.findById(user.userId())
+                                .map(User::isActive)
+                                .orElse(false);
+                        if (!active) {
+                            log.warn("[BeyondTime Chat STOMP] Conexão rejeitada: usuário inativo ou excluído.");
+                            throw new IllegalArgumentException("Conta inativa ou excluída não pode conectar ao chat.");
+                        }
+                        if (user.sessionId() != null && authSessionRepository != null) {
+                            boolean sessionActive = authSessionRepository.findByIdAndUserId(user.sessionId(), user.userId())
+                                    .map(AuthSession::isActive)
+                                    .orElse(false);
+                            if (!sessionActive) {
+                                log.warn("[BeyondTime Chat STOMP] Conexão rejeitada: sessão revogada ou expirada para userId={}.", user.userId());
+                                throw new IllegalArgumentException("Sessão revogada ou expirada. Faça login novamente para conectar ao chat.");
+                            }
+                        }
                     }
-                    accessor.setUser(new StompUserPrincipal(user.userId(), user.email()));
+
+                    accessor.setUser(new StompUserPrincipal(user.userId(), user.email(), user.sessionId()));
                     return message;
                 }
 
@@ -146,12 +201,43 @@ public class ChatWebSocketConfig implements WebSocketMessageBrokerConfigurer {
             throw new IllegalArgumentException("Usuário não autenticado para " + action + " STOMP.");
         }
         if (accessor.getUser() instanceof StompUserPrincipal principal) {
+            if (principal.sessionId() != null) {
+                var snapshotOpt = userRepository.findAuthSessionPrincipalSnapshot(
+                        principal.userId(),
+                        principal.sessionId()
+                );
+                if (snapshotOpt != null && snapshotOpt.isPresent()) {
+                    AuthSessionPrincipalSnapshot snapshot = snapshotOpt.get();
+                    if (!snapshot.isUserActive()) {
+                        log.warn("[BeyondTime Chat STOMP] {} rejeitado: usuário inativo ou excluído.", action);
+                        throw new IllegalArgumentException("Conta inativa ou excluída não pode utilizar o chat.");
+                    }
+                    if (!snapshot.isSessionActiveAt(OffsetDateTime.now())) {
+                        log.warn("[BeyondTime Chat STOMP] {} rejeitado: sessão revogada ou expirada (sessionId={}).", action, principal.sessionId());
+                        throw new IllegalArgumentException("Sessão revogada ou expirada. Faça login novamente para utilizar o chat.");
+                    }
+                    return;
+                }
+            } else if (complianceService != null) {
+                log.warn("[BeyondTime Chat STOMP] {} rejeitado: principal sem sessionId em modo fail-closed.", action);
+                throw new IllegalArgumentException("Sessão autenticada obrigatória para utilizar o chat.");
+            }
+
             boolean active = userRepository.findById(principal.userId())
                     .map(User::isActive)
                     .orElse(false);
             if (!active) {
                 log.warn("[BeyondTime Chat STOMP] {} rejeitado: usuário inativo ou excluído.", action);
                 throw new IllegalArgumentException("Conta inativa ou excluída não pode utilizar o chat.");
+            }
+            if (principal.sessionId() != null && authSessionRepository != null) {
+                boolean sessionActive = authSessionRepository.findByIdAndUserId(principal.sessionId(), principal.userId())
+                        .map(AuthSession::isActive)
+                        .orElse(false);
+                if (!sessionActive) {
+                    log.warn("[BeyondTime Chat STOMP] {} rejeitado: sessão revogada ou expirada (sessionId={}).", action, principal.sessionId());
+                    throw new IllegalArgumentException("Sessão revogada ou expirada. Faça login novamente para utilizar o chat.");
+                }
             }
         }
     }

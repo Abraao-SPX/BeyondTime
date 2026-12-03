@@ -17,11 +17,13 @@ import {
   ApiError,
   clearAuthSession,
   deleteAccountDefinitively,
+  fetchAuthMe,
   fetchMyProfile,
   loadAuthSession,
   logoutAccount,
   markSessionBiometricVerified,
   registerSessionLifecycleCallbacks,
+  saveAuthSession,
   resolveApiAssetUrl,
   type ServerProfile,
 } from './services/apiClient';
@@ -184,6 +186,33 @@ export function App() {
         setAccountDeletedNotice('Sua sessão expirou por segurança. Entre novamente para continuar.');
         setActiveView('login');
         setShowLanding(false);
+      },
+      onComplianceRequired: (code, message) => {
+        if (code === 'BIOMETRIC_SESSION_VERIFICATION_REQUIRED') {
+          setAuthSession((prev) => {
+            if (!prev) return prev;
+            const unsynced: AuthSession = { ...prev, biometricSessionVerified: false };
+            saveAuthSession(unsynced, Boolean(unsynced.rememberMe));
+            return unsynced;
+          });
+          setIsMandatoryQrOpen(true);
+        } else if (code === 'BIOMETRIC_ENROLLMENT_REQUIRED') {
+          setAuthSession((prev) => {
+            if (!prev) return prev;
+            const unsynced: AuthSession = { ...prev, biometricSessionVerified: false };
+            saveAuthSession(unsynced, Boolean(unsynced.rememberMe));
+            return unsynced;
+          });
+          setServerProfile((prev) =>
+            prev ? { ...prev, verifiedBadge50plus: false, verificationStatus: 'PENDING' } : prev
+          );
+          setIsMandatoryQrOpen(true);
+        } else if (code === 'PROFILE_INCOMPLETE' || code === 'HOBBIES_REQUIREMENT_NOT_MET') {
+          if (message) {
+            setOrphanNotice(message);
+          }
+          setIsEditingProfile(true);
+        }
       },
     });
   }, []);
@@ -355,13 +384,28 @@ export function App() {
     let active = true;
     setIsLoadingProfile(true);
     setProfileLoadError(null);
-    fetchMyProfile(currentSession)
-      .then((profile) => {
+    Promise.all([
+      fetchMyProfile(currentSession),
+      fetchAuthMe(currentSession).catch(() => null),
+    ])
+      .then(([profile, me]) => {
         if (active) {
           setServerProfile(profile);
           setIsProfileMissing(false);
           setProfileLoadError(null);
           setOrphanNotice(null);
+          // RF-11: Fonte da verdade no PostgreSQL (auth_sessions.biometric_verified_at)
+          if (me && typeof me.biometricSessionVerified === 'boolean') {
+            setAuthSession((prev) => {
+              if (!prev || prev.userId !== currentSession.userId) return prev;
+              const synced: AuthSession = {
+                ...prev,
+                biometricSessionVerified: me.biometricSessionVerified,
+              };
+              saveAuthSession(synced, Boolean(synced.rememberMe));
+              return synced;
+            });
+          }
         }
       })
       .catch((err) => {

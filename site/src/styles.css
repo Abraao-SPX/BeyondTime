@@ -1350,14 +1350,15 @@ html.high-contrast .home-footer__link-btn:hover {
 }
 
 html.high-contrast .home-footer__gov-btn {
-  background-color: var(--brand-wine);
-  color: #130514;
+  background-color: var(--bg-surface-alt);
+  color: var(--text-primary);
   border-color: var(--brand-gold);
 }
 
 html.high-contrast .home-footer__gov-btn:hover {
-  background-color: var(--brand-gold);
-  color: #130514;
+  background-color: var(--bg-surface-hover);
+  color: var(--text-primary);
+  border-color: var(--brand-gold-bright);
   transform: none;
 }
 

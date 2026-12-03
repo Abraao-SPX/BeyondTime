@@ -64,17 +64,27 @@ public class JwtService {
     }
 
     public String generateAccessToken(User user) {
+        return generateAccessToken(user, null);
+    }
+
+    public String generateAccessToken(User user, UUID sessionId) {
         Instant now = Instant.now();
         Instant expiration = now.plus(accessTokenExpirationMinutes, ChronoUnit.MINUTES);
 
-        return Jwts.builder()
+        var builder = Jwts.builder()
                 .id(UUID.randomUUID().toString())
                 .issuer(ISSUER)
                 .subject(user.getId().toString())
                 .claim("email", user.getEmail())
                 .claim("role", user.getRole().name())
                 .issuedAt(Date.from(now))
-                .expiration(Date.from(expiration))
+                .expiration(Date.from(expiration));
+
+        if (sessionId != null) {
+            builder.claim("sid", sessionId.toString());
+        }
+
+        return builder
                 .signWith(secretKey)
                 .compact();
     }
@@ -91,8 +101,10 @@ public class JwtService {
         String email = claims.get("email", String.class);
         String roleStr = claims.get("role", String.class);
         UserRole role = UserRole.valueOf(roleStr);
+        String sidStr = claims.get("sid", String.class);
+        UUID sessionId = (sidStr != null && !sidStr.isBlank()) ? UUID.fromString(sidStr) : null;
 
-        return new AuthenticatedUser(userId, email, role);
+        return new AuthenticatedUser(userId, email, role, sessionId);
     }
 
     public String generateRawRefreshToken() {

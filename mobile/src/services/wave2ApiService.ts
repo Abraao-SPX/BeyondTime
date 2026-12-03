@@ -9,6 +9,7 @@ import * as FileSystem from 'expo-file-system';
 import { Platform } from 'react-native';
 import {
   ApiError,
+  notifyComplianceRequired,
   refreshSessionWithLock,
   type AuthSession,
 } from './authService';
@@ -268,6 +269,14 @@ async function fetchWithAutoRefresh(
       response = await execute(refreshed.accessToken);
     }
   }
+  if (response.status === 403 && typeof response.clone === 'function') {
+    try {
+      const data = (await response.clone().json()) as ProblemDetailPayload;
+      notifyComplianceRequired(data?.code, data?.detail || data?.title);
+    } catch {
+      // ignora payload 403 não-JSON
+    }
+  }
   return response;
 }
 
@@ -305,6 +314,9 @@ async function authedRequest<T>(
       fieldErrors = data.errors;
     } catch {
       // ignora payload não-JSON
+    }
+    if (response.status === 403 && typeof response.clone !== 'function') {
+      notifyComplianceRequired(code, message);
     }
     throw new ApiError(message, response.status, code, fieldErrors);
   }
@@ -1134,10 +1146,12 @@ export interface IcebreakerResponseDto {
 
 export async function requestIcebreakerSuggestions(
   session: AuthSession,
-  payload: { conversationId?: string; targetUserId?: string }
+  payload: { conversationId?: string; targetUserId?: string },
+  options?: { signal?: AbortSignal }
 ): Promise<IcebreakerResponseDto> {
   return authedRequest<IcebreakerResponseDto>(session, '/api/v1/ai/icebreaker', {
     method: 'POST',
+    signal: options?.signal,
     body: JSON.stringify({
       conversationId: payload.conversationId ?? null,
       targetUserId: payload.targetUserId ?? null,

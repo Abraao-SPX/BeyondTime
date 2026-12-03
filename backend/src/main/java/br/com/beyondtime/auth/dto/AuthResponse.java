@@ -13,6 +13,7 @@ public record AuthResponse(
         String status,
         String authProvider,
         boolean hasPassword,
+        boolean biometricSessionVerified,
         String accessToken,
         String refreshToken,
         String tokenType,
@@ -25,12 +26,23 @@ public record AuthResponse(
             String refreshToken,
             long expiresInSeconds,
             long refreshExpiresInSeconds) {
-        return of(user, "email", accessToken, refreshToken, expiresInSeconds, refreshExpiresInSeconds);
+        return of(user, "email", false, accessToken, refreshToken, expiresInSeconds, refreshExpiresInSeconds);
     }
 
     public static AuthResponse of(
             User user,
             String authProvider,
+            String accessToken,
+            String refreshToken,
+            long expiresInSeconds,
+            long refreshExpiresInSeconds) {
+        return of(user, authProvider, false, accessToken, refreshToken, expiresInSeconds, refreshExpiresInSeconds);
+    }
+
+    public static AuthResponse of(
+            User user,
+            String authProvider,
+            boolean biometricSessionVerified,
             String accessToken,
             String refreshToken,
             long expiresInSeconds,
@@ -46,6 +58,7 @@ public record AuthResponse(
                 user.getStatus().name(),
                 resolvedProvider,
                 user.getPasswordHash() != null,
+                biometricSessionVerified,
                 accessToken,
                 refreshToken,
                 "Bearer",
