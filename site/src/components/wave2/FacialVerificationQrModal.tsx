@@ -9,6 +9,7 @@ import {
 import type { AuthSession } from '../../types/auth';
 import {
   checkFaceAlignment,
+  humanizeWebBiometricError,
   isMobileDevice,
   recordLivenessVideo,
   resolveBiometricsBaseUrl,
@@ -397,8 +398,8 @@ export function FacialVerificationQrModal({
   // Tela cheia 100% limpa no celular durante contagem 3s + flashes de cor fortes (só o rosto no oval)
   if (activeMode === 'camera' && (cameraPhase === 'countdown' || cameraPhase === 'recording')) {
     const isColorFlash = cameraPhase === 'recording' && flashColor !== null && flashColor !== '#000000';
-    const activeBg = flashColor || '#050811';
-    const ovalBorderColor = cameraPhase === 'countdown' ? '#10B981' : isColorFlash ? activeBg : '#FFFFFF';
+    const activeBg = flashColor || '#141012';
+    const ovalBorderColor = isColorFlash ? activeBg : '#FFFFFF';
 
     return (
       <div
@@ -494,6 +495,11 @@ export function FacialVerificationQrModal({
       </div>
     );
   }
+
+  const cameraErrorFeedback =
+    activeMode === 'camera' && cameraPhase === 'error'
+      ? humanizeWebBiometricError(cameraMessage)
+      : null;
 
   return (
     <div
@@ -644,8 +650,8 @@ export function FacialVerificationQrModal({
                   aspectRatio: '3 / 4',
                   borderRadius: '18px',
                   overflow: 'hidden',
-                  backgroundColor: '#111827',
-                  border: '2px solid var(--border-subtle, #D1D5DB)',
+                  backgroundColor: '#1E1519',
+                  border: '2px solid var(--border-subtle, #EBD9DE)',
                   position: 'relative',
                   display: 'flex',
                   alignItems: 'center',
@@ -678,17 +684,59 @@ export function FacialVerificationQrModal({
                   }}
                 />
                 {!cameraActive && (
-                  <p style={{ color: '#F9FAFB', padding: '16px', textAlign: 'center', margin: 0 }}>
+                  <p style={{ color: '#FAF5F6', padding: '16px', textAlign: 'center', margin: 0 }}>
                     {cameraPhase === 'approved'
-                      ? 'Verificação aprovada!'
+                      ? 'Tudo certo! Identidade confirmada.'
                       : 'Toque em Começar abaixo para abrir a câmera.'}
                   </p>
                 )}
               </div>
 
-              <div className="facial-qr-modal__status-box" role="status" aria-live="polite">
-                <span>{cameraMessage}</span>
-              </div>
+              {cameraErrorFeedback ? (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  style={{
+                    width: '100%',
+                    textAlign: 'left',
+                    padding: '16px',
+                    borderRadius: '14px',
+                    backgroundColor: '#FFF9F8',
+                    border: '1px solid #EBD9DE',
+                    borderLeft: '4px solid #A90025',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '8px',
+                  }}
+                >
+                  <strong style={{ color: '#9E1C2B', fontSize: '1.02rem' }}>
+                    {cameraErrorFeedback.title}
+                  </strong>
+                  <p style={{ margin: 0, color: '#5E4850', fontSize: '0.96rem', lineHeight: 1.45 }}>
+                    {cameraErrorFeedback.body}
+                  </p>
+                  <ol
+                    style={{
+                      margin: 0,
+                      paddingLeft: '20px',
+                      color: '#5E4850',
+                      fontSize: '0.94rem',
+                      lineHeight: 1.45,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '4px',
+                    }}
+                  >
+                    {cameraErrorFeedback.tips.map((tip) => (
+                      <li key={tip}>{tip}</li>
+                    ))}
+                  </ol>
+                </div>
+              ) : (
+                <div className="facial-qr-modal__status-box" role="status" aria-live="polite">
+                  <span>{cameraMessage}</span>
+                </div>
+              )}
 
               <footer
                 className="facial-qr-modal__actions"
@@ -703,7 +751,7 @@ export function FacialVerificationQrModal({
                     onClick={() => void triggerCameraCountdown()}
                   >
                     {cameraPhase === 'processing'
-                      ? 'Reconhecendo seu rosto...'
+                      ? 'Conferindo que é você...'
                       : cameraPhase === 'error'
                         ? 'Tentar novamente'
                         : 'Começar'}

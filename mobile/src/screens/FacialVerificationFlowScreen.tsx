@@ -2,10 +2,10 @@ import React, { useEffect, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AccessibleButton } from '../components/AccessibleButton';
+import { BeyondTimeSymbol } from '../components/BeyondTimeLogo';
 import {
   ArrowRightIcon,
   CameraIcon,
-  CheckIcon,
   ShieldCheckIcon,
 } from '../components/Icons';
 import { OnboardingHeader } from '../components/OnboardingHeader';
@@ -91,7 +91,8 @@ export function FacialVerificationFlowScreen({
     );
   }
 
-  const displayName = firstName && firstName.trim() ? firstName.trim() : null;
+  const rawName = firstName && firstName.trim() ? firstName.trim() : null;
+  const displayName = rawName && rawName.toLowerCase() !== 'usuário' ? rawName : null;
 
   return (
     <View
@@ -114,36 +115,25 @@ export function FacialVerificationFlowScreen({
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        {/* INTRODUÇÃO — VERIFICAÇÃO FACIAL OBRIGATÓRIA RF-11 */}
+        {/* INTRODUÇÃO — VERIFICAÇÃO FACIAL ACOLHEDORA RF-11 */}
         {stage === 'intro' && (
           <View style={styles.stageBlock}>
-            {mandatory && (
-              <View
-                style={[
-                  styles.mandatoryBadge,
-                  { backgroundColor: palette.primarySoft, borderColor: palette.primary },
-                ]}
-              >
-                <ShieldCheckIcon size={16} color={palette.primaryText} />
-                <Text
-                  style={[
-                    styles.mandatoryBadgeText,
-                    { color: palette.primaryText, fontSize: fs(13) },
-                  ]}
-                >
-                  Etapa obrigatória de segurança
-                </Text>
-              </View>
-            )}
+            <View style={styles.brandRow}>
+              <BeyondTimeSymbol size={42} />
+              <Text style={[styles.eyebrow, { color: palette.primaryText, fontSize: fs(13) }]}>
+                COMUNIDADE REAL 50+
+              </Text>
+            </View>
 
-            <Text style={[styles.title, { color: palette.textPrimary, fontSize: fs(26) }]}>
+            <Text style={[styles.title, { color: palette.textPrimary, fontSize: fs(27) }]}>
               {isAlreadyEnrolled ? (
                 <>
                   {displayName ? `Olá de volta, ${displayName}! ` : 'Olá de volta! '}
-                  Confirme seu <Text style={{ color: palette.primaryText }}>rosto</Text> para entrar
+                  Vamos confirmar seu <Text style={{ color: palette.primaryText }}>rosto</Text>
                 </>
               ) : (
                 <>
+                  {displayName ? `Olá, ${displayName}! ` : 'Olá! '}
                   Vamos confirmar que é <Text style={{ color: palette.primaryText }}>você</Text>
                 </>
               )}
@@ -151,36 +141,55 @@ export function FacialVerificationFlowScreen({
 
             <Text style={[styles.subtitle, { color: palette.textSecondary, fontSize: fs(16) }]}>
               {isAlreadyEnrolled
-                ? 'Por segurança contra golpes e acessos indevidos, faça uma rápida confirmação pela câmera frontal para liberar sua conta.'
-                : 'Para proteger toda a comunidade 50+, faça uma rápida verificação pela câmera frontal para receber seu Selo de Verificado 50+ e entrar.'}
+                ? 'É uma checagem rápida na câmera frontal para manter sua conta segura só com você.'
+                : 'Assim garantimos que só pessoas reais fazem parte do BeyondTime e liberamos seu Selo de Verificado 50+.'}
             </Text>
 
             <View
               style={[
-                styles.ovalPreviewBox,
-                { backgroundColor: palette.cameraPreviewBg, borderColor: palette.border },
+                styles.prepBox,
+                {
+                  backgroundColor: palette.surface,
+                  borderColor: palette.border,
+                  borderLeftColor: palette.primary,
+                },
               ]}
             >
-              <View style={[styles.dashedOval, { borderColor: palette.textOnPrimary }]} />
-              <View style={[styles.ovalHintPill, { backgroundColor: palette.surface }]}>
-                <Text style={[styles.ovalHintText, { color: palette.textPrimary, fontSize: fs(14) }]}>
-                  Olhe para a câmera com boa luz
-                </Text>
+              <Text style={[styles.prepTitle, { color: palette.textPrimary, fontSize: fs(15) }]}>
+                Como funciona em menos de cinco segundos
+              </Text>
+              <View style={styles.stepsStack}>
+                {[
+                  'Escolha um lugar claro, com luz de frente para o rosto e sem brilho forte atrás de você.',
+                  'Encaixe o rosto na moldura sem óculos escuros ou chapéu e toque em Começar.',
+                  'A tela pisca algumas cores e tudo se confirma sozinho — nada fica salvo no celular.',
+                ].map((stepText, index) => (
+                  <View key={stepText} style={styles.stepRow}>
+                    <View
+                      style={[
+                        styles.stepNumBadge,
+                        { backgroundColor: palette.primarySoft, borderColor: palette.border },
+                      ]}
+                    >
+                      <Text
+                        style={[styles.stepNumText, { color: palette.primaryText, fontSize: fs(13) }]}
+                      >
+                        {index + 1}
+                      </Text>
+                    </View>
+                    <Text
+                      style={[styles.stepText, { color: palette.textSecondary, fontSize: fs(15) }]}
+                    >
+                      {stepText}
+                    </Text>
+                  </View>
+                ))}
               </View>
-            </View>
-
-            <View style={styles.tipsList}>
-              <Text style={[styles.tipItem, { color: palette.textSecondary, fontSize: fs(15) }]}>
-                ✓ Fique de frente e sem óculos escuros ou chapéu.
-              </Text>
-              <Text style={[styles.tipItem, { color: palette.textSecondary, fontSize: fs(15) }]}>
-                ✓ A tela vai piscar cores suaves por poucos segundos — nada aparece no seu perfil.
-              </Text>
             </View>
 
             <View style={styles.actions}>
               <AccessibleButton
-                label={isAlreadyEnrolled ? 'Confirmar meu rosto' : 'Iniciar verificação facial'}
+                label={isAlreadyEnrolled ? 'Confirmar meu rosto' : 'Abrir câmera'}
                 variant="primary"
                 onPress={() => setStage('camera')}
                 iconLeft={<CameraIcon size={20} color={palette.textOnPrimary} />}
@@ -200,77 +209,48 @@ export function FacialVerificationFlowScreen({
         {/* VERIFICAÇÃO CONCLUÍDA */}
         {stage === 'completed' && (
           <View style={styles.completedBlock}>
+            <BeyondTimeSymbol size={48} />
+
             <View
               style={[
-                styles.successCircle,
+                styles.verifiedBanner,
                 { backgroundColor: palette.verifiedBg, borderColor: palette.verifiedText },
               ]}
             >
-              <CheckIcon size={38} color={palette.verifiedText} />
+              <ShieldCheckIcon size={20} color={palette.verifiedText} />
+              <Text
+                style={[
+                  styles.verifiedBannerText,
+                  { color: palette.verifiedText, fontSize: fs(14) },
+                ]}
+              >
+                Selo de Verificado 50+ ativo
+              </Text>
             </View>
 
-            <Text
-              style={[
-                styles.title,
-                styles.centered,
-                { color: palette.textPrimary, fontSize: fs(26) },
-              ]}
-            >
+            <Text style={[styles.title, { color: palette.textPrimary, fontSize: fs(27) }]}>
               {isAlreadyEnrolled ? (
                 <>
-                  Identidade <Text style={{ color: palette.verifiedText }}>confirmada</Text> com
-                  sucesso!
+                  {displayName ? `Que bom ver você, ${displayName}! ` : 'Que bom ver você! '}
+                  Sua identidade foi <Text style={{ color: palette.verifiedText }}>confirmada</Text>.
                 </>
               ) : (
                 <>
-                  Tudo certo, seu perfil está{' '}
-                  <Text style={{ color: palette.verifiedText }}>verificado</Text>.
+                  {displayName ? `Tudo certo, ${displayName}! ` : 'Tudo certo! '}
+                  Seu perfil está <Text style={{ color: palette.verifiedText }}>verificado</Text>.
                 </>
               )}
             </Text>
 
-            <View
-              style={[
-                styles.verifiedSummaryCard,
-                { backgroundColor: palette.surface, borderColor: palette.border },
-              ]}
-            >
-              <View style={[styles.verifiedTag, { backgroundColor: palette.verifiedBg }]}>
-                <ShieldCheckIcon size={18} color={palette.verifiedText} />
-                <Text
-                  style={[
-                    styles.verifiedTagText,
-                    { color: palette.verifiedText, fontSize: fs(14) },
-                  ]}
-                >
-                  Selo de Verificado 50+
-                </Text>
-              </View>
-
-              <Text
-                style={[
-                  styles.summaryDesc,
-                  { color: palette.textSecondary, fontSize: fs(16) },
-                ]}
-              >
-                {isAlreadyEnrolled
-                  ? 'Seu acesso está protegido. Agora você pode continuar suas conversas com tranquilidade.'
-                  : 'Agora as outras pessoas sabem que você é real. Isso traz mais tranquilidade para cada conversa.'}
-              </Text>
-            </View>
-
-            <Text
-              style={[
-                styles.calmFooterText,
-                { color: palette.textSecondary, fontSize: fs(15) },
-              ]}
-            >
-              Tudo pronto para continuar no seu ritmo.
+            <Text style={[styles.subtitle, { color: palette.textSecondary, fontSize: fs(16) }]}>
+              {isAlreadyEnrolled
+                ? 'Sua conta está liberada e protegida. Pode retomar suas conversas no seu ritmo.'
+                : 'Agora as pessoas sabem que estão falando com alguém de verdade. Aproveite suas conversas com tranquilidade.'}
             </Text>
 
             <View style={styles.actionsFullWidth}>
               <AccessibleButton
-                label={isAlreadyEnrolled ? 'Entrar no BeyondTime' : 'Começar a conhecer pessoas'}
+                label={isAlreadyEnrolled ? 'Entrar no BeyondTime' : 'Conhecer pessoas'}
                 variant="primary"
                 onPress={() => onVerificationComplete(capturedUri)}
                 iconRight={<ArrowRightIcon size={20} color={palette.textOnPrimary} />}
@@ -292,64 +272,62 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     flexGrow: 1,
+    justifyContent: 'center',
     paddingHorizontal: 24,
-    paddingTop: 8,
+    paddingTop: 12,
     paddingBottom: 32,
   },
   stageBlock: {
     gap: 18,
   },
-  mandatoryBadge: {
-    alignSelf: 'flex-start',
+  brandRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-    borderRadius: 20,
-    borderWidth: 1,
+    gap: 12,
   },
-  mandatoryBadgeText: {
+  eyebrow: {
     fontWeight: '700',
+    letterSpacing: 0.9,
   },
   title: {
     fontWeight: '700',
-    lineHeight: 34,
-  },
-  centered: {
-    textAlign: 'center',
+    lineHeight: 35,
   },
   subtitle: {
     lineHeight: 24,
   },
-  ovalPreviewBox: {
-    height: 230,
-    borderRadius: 22,
-    borderWidth: 1.5,
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: 20,
-    gap: 16,
+  prepBox: {
+    borderRadius: 16,
+    borderWidth: 1,
+    borderLeftWidth: 4,
+    padding: 18,
+    gap: 12,
   },
-  dashedOval: {
-    width: 116,
-    height: 148,
-    borderRadius: 60,
-    borderWidth: 2,
-    borderStyle: 'dashed',
-  },
-  ovalHintPill: {
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-    borderRadius: 20,
-  },
-  ovalHintText: {
+  prepTitle: {
     fontWeight: '700',
   },
-  tipsList: {
-    gap: 8,
+  stepsStack: {
+    gap: 12,
   },
-  tipItem: {
+  stepRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+  },
+  stepNumBadge: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 1,
+  },
+  stepNumText: {
+    fontWeight: '700',
+  },
+  stepText: {
+    flex: 1,
     lineHeight: 22,
   },
   actions: {
@@ -357,45 +335,21 @@ const styles = StyleSheet.create({
     marginTop: 6,
   },
   completedBlock: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
     gap: 20,
-    paddingVertical: 20,
+    paddingVertical: 16,
   },
-  successCircle: {
-    width: 82,
-    height: 82,
-    borderRadius: 41,
-    borderWidth: 2,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  verifiedSummaryCard: {
-    width: '100%',
-    borderRadius: 20,
-    borderWidth: 1.5,
-    padding: 18,
-    gap: 12,
-    alignItems: 'flex-start',
-  },
-  verifiedTag: {
+  verifiedBanner: {
+    alignSelf: 'flex-start',
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 16,
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 14,
+    borderWidth: 1.5,
   },
-  verifiedTagText: {
+  verifiedBannerText: {
     fontWeight: '700',
-  },
-  summaryDesc: {
-    lineHeight: 24,
-  },
-  calmFooterText: {
-    textAlign: 'center',
-    lineHeight: 22,
   },
   actionsFullWidth: {
     width: '100%',
