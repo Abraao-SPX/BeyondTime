@@ -245,20 +245,41 @@ interface ProblemDetailPayload {
   errors?: Record<string, string>;
 }
 
+const DEFAULT_REQUEST_TIMEOUT_MS = 15000;
+
 async function fetchWithAutoRefresh(
   session: AuthSession,
   path: string,
   buildInit: (accessToken: string) => RequestInit
 ): Promise<Response> {
   const execute = async (token: string): Promise<Response> => {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller
+      ? setTimeout(() => controller.abort(), DEFAULT_REQUEST_TIMEOUT_MS)
+      : null;
     try {
-      return await fetch(`${API_BASE_URL}${path}`, buildInit(token));
-    } catch {
+      const init = buildInit(token);
+      return await fetch(`${API_BASE_URL}${path}`, {
+        ...init,
+        signal: init.signal ?? controller?.signal,
+      });
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        throw new ApiError(
+          'O servidor BeyondTime demorou para responder. Verifique sua conexão e tente novamente.',
+          0,
+          'NETWORK_TIMEOUT'
+        );
+      }
       throw new ApiError(
         'Não foi possível conectar ao servidor BeyondTime. Verifique sua internet e tente novamente.',
         0,
         'NETWORK_ERROR'
       );
+    } finally {
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
     }
   };
 

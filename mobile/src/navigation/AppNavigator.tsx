@@ -640,6 +640,7 @@ export function AppNavigator() {
       !currentSessionUserId ||
       !initialSession
     ) {
+      setIsLoadingWave2(false);
       if (stompRef.current) {
         stompRef.current.disconnect();
         stompRef.current = null;
@@ -654,14 +655,26 @@ export function AppNavigator() {
       setIsLoadingWave2(true);
       setWave2Error(null);
       try {
-        const [discDtos, blockDtos] = await Promise.all([
+        const [discResult, blockResult] = await Promise.allSettled([
           fetchDiscoveryProfiles(session, { limit: 30 }),
           fetchBlockedContacts(session),
         ]);
         if (cancelled) return;
 
-        setRemoteDiscoveryProfiles(discDtos.map(mapDiscoveryDtoToRankedProfile));
-        setBlockedContacts(blockDtos.map(mapBlockDtoToBlockedContact));
+        if (discResult.status === 'fulfilled') {
+          setRemoteDiscoveryProfiles(discResult.value.map(mapDiscoveryDtoToRankedProfile));
+        } else {
+          setWave2Error(
+            getFriendlyApiError(
+              discResult.reason,
+              'Não foi possível conectar ao servidor BeyondTime para carregar seus dados.'
+            )
+          );
+        }
+
+        if (blockResult.status === 'fulfilled') {
+          setBlockedContacts(blockResult.value.map(mapBlockDtoToBlockedContact));
+        }
       } catch (error) {
         if (!cancelled) {
           setWave2Error(
@@ -678,44 +691,37 @@ export function AppNavigator() {
       }
     }
 
-    async function bootstrapChatAndE2ee() {
+    // E2EE (PBKDF2 210k iterações no Hermes) + Conversas rodam em segundo plano sem travar a tela inicial
+    async function bootstrapChatAndE2eeInBackground() {
       try {
         const [keyPair, convDtos] = await Promise.all([
-          initMobileChatE2ee(session),
-          fetchChatConversations(session),
+          initMobileChatE2ee(session).catch(() => null),
+          fetchChatConversations(session).catch(() => null),
         ]);
         if (cancelled) return;
 
         myKeyPairRef.current = keyPair;
-        const e2eeWarning = keyPair?.warningMessage ?? null;
-        if (e2eeWarning) {
-          setWave2Error((prev) => prev ?? e2eeWarning);
+        if (keyPair?.warningMessage) {
+          setWave2Error((prev) => prev ?? keyPair.warningMessage ?? null);
         }
 
-        const mappedConvs = await Promise.all(
-          convDtos.map((dto) =>
-            mapConversationDtoToChatConversation(dto, session.userId, keyPair)
-          )
-        );
-        if (!cancelled) {
-          setConversations(mappedConvs);
-        }
-      } catch (error) {
-        if (!cancelled) {
-          setWave2Error(
-            (prev) =>
-              prev ??
-              getFriendlyApiError(
-                error,
-                'Não foi possível conectar ao servidor BeyondTime para carregar seus dados.'
-              )
+        if (convDtos) {
+          const mappedConvs = await Promise.all(
+            convDtos.map((dto) =>
+              mapConversationDtoToChatConversation(dto, session.userId, myKeyPairRef.current)
+            )
           );
+          if (!cancelled) {
+            setConversations(mappedConvs);
+          }
         }
+      } catch {
+        // Falha em segundo plano no chat/E2EE não bloqueia o feed Descobrir
       }
     }
 
     void bootstrapDiscoveryAndBlocks();
-    void bootstrapChatAndE2ee();
+    void bootstrapChatAndE2eeInBackground();
 
     const stomp = createChatStompConnection(session, {
       onMessage: (incoming: EncryptedMessageDto) => {
@@ -793,6 +799,7 @@ export function AppNavigator() {
 
     return () => {
       cancelled = true;
+      setIsLoadingWave2(false);
       stomp.disconnect();
       if (stompRef.current === stomp) {
         stompRef.current = null;
@@ -1641,7 +1648,6 @@ export function AppNavigator() {
                     requiresPasswordForDelete={requiresPasswordForDelete}
                     blockedContacts={blockedContacts}
                     onUnblockContact={handleUnblockContact}
-                    onRepeatFacialVerification={() => setRoute('facialVerification')}
                     onExportLgpdData={async () => {
                       if (!authSession) return null;
                       return fetchLgpdDataExport(authSession);
