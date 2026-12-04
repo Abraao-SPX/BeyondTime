@@ -66,6 +66,7 @@ import { LgpdPrivacyPortalRF13 } from './LgpdPrivacyPortalRF13';
 import { MatchAffinityFeedRF05 } from './MatchAffinityFeedRF05';
 import { ReportContactModalRF12 } from './ReportContactModalRF12';
 import { SimplifiedChatRF07 } from './SimplifiedChatRF07';
+import { SusEvaluationSectionRF14 } from './SusEvaluationSectionRF14';
 
 interface AuthenticatedWorkspaceProps {
   authSession: AuthSession;
@@ -1518,6 +1519,13 @@ export function AuthenticatedWorkspace({
                   setSafetyFeedback(msg);
                 }}
               />
+
+              <div className="editorial-profile__security-section">
+                <SusEvaluationSectionRF14
+                  authSession={authSession}
+                  isPreviewMode={isPreviewMode}
+                />
+              </div>
 
               <footer className="editorial-profile__footer-links">
                 <button

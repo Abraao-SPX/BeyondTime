@@ -90,6 +90,7 @@ public class SecurityConfig {
                                 "/api/v1/auth/verify-reset-code",
                                 "/api/v1/auth/reset-password"
                         ).permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/v1/telemetry/sus/summary").hasAnyRole("ADMIN", "MODERATOR")
                         .anyRequest().authenticated()
                 )
                 .exceptionHandling(ex -> ex

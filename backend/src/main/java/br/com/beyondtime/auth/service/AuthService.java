@@ -691,10 +691,11 @@ public class AuthService {
         executeDelete("DELETE FROM matches WHERE user_a_id = ? OR user_b_id = ?", user.getId(), user.getId());
         executeDelete("DELETE FROM user_blocks WHERE blocker_user_id = ? OR blocked_user_id = ?", user.getId(), user.getId());
 
-        // Exclusão de tentativas de verificação biométrica, sessões efêmeras de handoff e sessões de login (LGPD / RF14 / SEC-ALTA-02)
+        // Exclusão de tentativas de verificação biométrica, sessões efêmeras de handoff, sessões de login e avaliações SUS (LGPD / RF14 / SEC-ALTA-02)
         executeDelete("DELETE FROM biometric_handoff_sessions WHERE user_id = ?", user.getId());
         executeDelete("DELETE FROM auth_sessions WHERE user_id = ?", user.getId());
         executeDelete("DELETE FROM verification_attempts WHERE user_id = ?", user.getId());
+        executeDelete("DELETE FROM sus_evaluations WHERE user_id = ?", user.getId());
 
         LgpdDataRequest deletionRequest = lgpdDataRequestRepository.save(
                 biometricServiceClient != null
