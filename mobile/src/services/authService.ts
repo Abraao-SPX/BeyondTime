@@ -244,6 +244,8 @@ async function parseError(response: Response): Promise<ApiError> {
   }
 }
 
+const DEFAULT_AUTH_REQUEST_TIMEOUT_MS = 15000;
+
 async function requestJson<T>(
   path: string,
   options: RequestInit = {},
@@ -259,18 +261,35 @@ async function requestJson<T>(
     headers.Authorization = `Bearer ${accessToken}`;
   }
 
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller
+    ? setTimeout(() => controller.abort(), DEFAULT_AUTH_REQUEST_TIMEOUT_MS)
+    : null;
+
   let response: Response;
   try {
     response = await fetch(`${API_BASE_URL}${path}`, {
       ...options,
       headers,
+      signal: options.signal ?? controller?.signal,
     });
-  } catch {
+  } catch (err: unknown) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new ApiError(
+        'O servidor BeyondTime demorou para responder. Verifique sua conexão e tente novamente.',
+        0,
+        'NETWORK_TIMEOUT'
+      );
+    }
     throw new ApiError(
       'Não foi possível conectar ao servidor BeyondTime. Verifique sua conexão ou se o backend está ativo.',
       0,
       'NETWORK_ERROR'
     );
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
   }
 
   if (!response.ok) {
