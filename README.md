@@ -2,7 +2,7 @@
 
 > **Plataforma Web e Mobile de Relacionamento, Convivência, Amizade e Segurança voltada ao público 50+ (*Silver Economy*), com foco inicial no Estado de Sergipe.**
 
-[![Edital](https://img.shields.io/badge/UNINASSAU%20Aracaju-Edital%20n%C2%BA%2002%2F2026-6B21A8)](regras/pdfs-oficiais/BeyondTime_Documentacao..pdf)
+[![Edital](https://img.shields.io/badge/UNINASSAU%20Aracaju-Edital%20n%C2%BA%2002%2F2026-6B21A8)](docs/edital-02-2026-mvp-silver-economy.pdf)
 [![Java](https://img.shields.io/badge/Java-21-ED8B00?logo=openjdk&logoColor=white)](backend/pom.xml)
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.2.4-6DB33F?logo=springboot&logoColor=white)](backend/pom.xml)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16%20(3FN--5FN)-4169E1?logo=postgresql&logoColor=white)](backend/src/main/resources/db/migration)
@@ -10,8 +10,8 @@
 [![React Native](https://img.shields.io/badge/Mobile-React%20Native%20%2B%20Expo-000020?logo=expo&logoColor=white)](mobile/package.json)
 [![FastAPI](https://img.shields.io/badge/IA%20%26%20Biometria-Python%203.11%20%2B%20FastAPI-009688?logo=fastapi&logoColor=white)](docker-compose.yml)
 [![Anjo da Guarda](https://img.shields.io/badge/IA%20Antifraude-Anjo%20da%20Guarda%20(13%20Classes)-FF6F00)](ml-antifraude/DOCUMENTACAO_IA.md)
-[![WCAG AAA](https://img.shields.io/badge/Acessibilidade-WCAG%20AAA%20%7C%2050%2B-1E40AF)](regras/04-arquitetura-ux-defensiva-e-lgpd.md)
-[![LGPD](https://img.shields.io/badge/Privacidade-LGPD%20Compliant-059669)](regras/04-arquitetura-ux-defensiva-e-lgpd.md)
+[![WCAG AAA](https://img.shields.io/badge/Acessibilidade-WCAG%20AAA%20%7C%2050%2B-1E40AF)](site/src/components/AccessibilityPanelRF09.tsx)
+[![LGPD](https://img.shields.io/badge/Privacidade-LGPD%20Compliant-059669)](backend/src/main/java/br/com/beyondtime/lgpd/controller/LgpdPrivacyController.java)
 
 ---
 
@@ -99,7 +99,7 @@ Todas as camadas atendem integralmente às exigências eliminatórias do **Item 
 | Camada | Exigência do Edital | Tecnologia Implementada no Repositório |
 | :--- | :--- | :--- |
 | **Back-end Principal** | Java + Spring Boot | **Java 21** + **Spring Boot 3.2.4** + **Spring Security** (JWT `jjwt 0.12.5` + Firebase OAuth2 + BCrypt) + **WebSockets (STOMP)** + **Resilience4j 2.2.0** |
-| **ORM & Migrações** | Hibernate | **Hibernate / Spring Data JPA** (`ddl-auto=validate`, `open-in-view=false`) + **Flyway** (`V1` a `V15`) |
+| **ORM & Migrações** | Hibernate | **Hibernate / Spring Data JPA** (`ddl-auto=validate`, `open-in-view=false`) + **Flyway** (`V1` a `V17`) |
 | **Banco Relacional** | PostgreSQL, MySQL ou MariaDB | **PostgreSQL 16 (Alpine)** — esquema relacional normalizado da **3FN à 5FN** |
 | **Front-end Web** | React | **React 18.3** + **TypeScript 5.6** + **Vite 5.4** + **Nginx** + `@stomp/stompjs` + **Firebase Web SDK 11** + **Vitest** |
 | **Front-end Mobile** | React Native | **React Native 0.74** + **Expo Framework (SDK 51 / EAS Update OTA)** + **TypeScript** + `@stomp/stompjs` + `@noble/curves` & `@noble/ciphers` (E2EE) + `expo-camera` + **Vitest** |
@@ -128,7 +128,7 @@ flowchart TB
     end
 
     subgraph Data["Persistência Relacional (RF04)"]
-        PG[("PostgreSQL 16\nSchema Normalizado 3FN–5FN\nFlyway V1–V15 | Porta 5432")]
+        PG[("PostgreSQL 16\nSchema Normalizado 3FN–5FN\nFlyway V1–V17 | Porta 5432")]
         Uploads[("Armazenamento Seguro\nAvatares WebP & Mídia E2EE")]
     end
 
@@ -161,12 +161,13 @@ BeyondTime/
 │   │   ├── chat/                # RF07: WebSocket STOMP, E2EE Vault, Mídia cifrada, Proxy Antifraude
 │   │   ├── discovery/           # RF05/RF06: Algoritmo de Match por Afinidade em Sergipe + Modal Duplo
 │   │   ├── hobby/               # RF03: Catálogo e taxonomia de hobbies (3 a 10 por perfil)
-│   │   ├── lgpd/                # RF13: Portal de Privacidade e exportação completa JSON
+│   │   ├── lgpd/                # RF13: Portal de Privacidade, exportação JSON e exclusão LGPD
 │   │   ├── location/            # Base geográfica de Sergipe (cidades, bairros e locais seguros)
 │   │   ├── moderation/          # RF12: Denúncia rápida, congelamento cautelar e auditoria
 │   │   ├── profile/             # RF02/RF09: Perfil 50+, upload WebP 400x400 e Acessibilidade
-│   │   └── shared/              # SecurityConfig, RateLimit, RFC 7807 ProblemDetail, AgeValidator
-│   ├── src/main/resources/db/migration/  # RF04: Migrations Flyway V1 a V15 (PostgreSQL 3FN–5FN)
+│   │   ├── telemetry/           # RF14: Coleta e cálculo de usabilidade SUS (Grupo Focal 50+)
+│   │   └── shared/              # SecurityConfig, RateLimit, RFC 7807, AgeValidator, MandatoryComplianceFilter
+│   ├── src/main/resources/db/migration/  # RF04: Migrations Flyway V1 a V17 (PostgreSQL 3FN–5FN)
 │   ├── src/test/                # Suíte JUnit 5 + MockMvc (testes unitários e de integração)
 │   ├── Dockerfile               # Imagem multi-stage não-root
 │   └── pom.xml
@@ -186,19 +187,17 @@ BeyondTime/
 ├── ml-antifraude/               # RF12/RF07: Microsserviço Anjo da Guarda (NLP 13 classes, 50k frases)
 │   ├── api.py                   # API FastAPI com verificação SHA-256 do modelo_anjo.joblib
 │   ├── treinar.py               # Pipeline TF-IDF + LogisticRegression
+│   ├── avaliar_modelo.py        # Avaliação científica (hold-out 80/20, 5-Fold CV e generalização)
 │   ├── gerar_dataset_massivo.py # Gerador de dataset balanceado com hard negatives
-│   └── DOCUMENTACAO_IA.md
-├── regras/                      # Documentos normativos e PDFs oficiais homologados do projeto
-│   ├── 01-governanca-gitflow-kanban.md
-│   ├── 02-roadmap-e-requisitos-rf01-rf14.md
-│   ├── 03-planejamento-ia-beyondassistant.md
-│   ├── 04-arquitetura-ux-defensiva-e-lgpd.md
-│   └── pdfs-oficiais/           # PDFs entregues para o Edital nº 02/2026
+│   └── DOCUMENTACAO_IA.md       # Documentação e métricas reais medidas do modelo NLP
+├── docs/                        # Documentação acadêmica oficial do projeto
+│   ├── edital-02-2026-mvp-silver-economy.pdf  # Edital nº 02/2026 (UNINASSAU Aracaju)
+│   └── relatorio-de-desenvolvimento.md        # Relatório de acompanhamento do Roadmap e evidências
+├── site/public/docs/politica-de-governanca-beyondtime.pdf  # Política de Governança v1.0
+├── projeto_beyondtime_v5.md     # Visão completa de produto e backlog evolutivo
 ├── .github/workflows/ci.yml     # Pipeline CI (Backend Maven, Web Vitest/Build, Mobile TS/Vitest, Python)
 ├── docker-compose.yml           # Orquestração completa dos 5 serviços com healthchecks
-├── .env.example                 # Modelo seguro de variáveis de ambiente
-├── GEMINI.md                    # Regras oficiais de conformidade do repositório
-└── GUIA_DE_COMMITS_EQUIPE.md    # Guia rápido de GitFlow e Conventional Commits
+└── .env.example                 # Modelo seguro de variáveis de ambiente
 ```
 
 ---
@@ -213,7 +212,7 @@ O desenvolvimento segue o **Sequenciador da Lean Inception** em **3 Releases Inc
 | :--- | :--- | :--- | :--- |
 | **Release 1 (Onda 1 — Fundação)** | Infraestrutura resiliente, persistência segura e gestão de perfil. | • Arquitetura base (React 18/Vite, React Native/Expo, Spring Boot 3, PostgreSQL).<br>• Banco de dados normalizado (3FN a 5FN) versionado com Flyway.<br>• Autenticação JWT / Refresh Token / OAuth2 Google (e Facebook) + Logout.<br>• Cadastro de Perfil 50+ (bloqueio `< 50 anos`) e Taxonomia de Hobbies (3 a 10). | • Latência Auth `< 200 ms` (`< 2 s` máx.).<br>• 100% esquemas normalizados (3FN+).<br>• Zero falhas de login. |
 | **Release 2 (Onda 2 — MVP Principal)** | Regras de negócio, motor de afinidade e mensageria defensiva. | • Algoritmo de Match por Afinidade e Proximidade em Sergipe.<br>• Interface com UX Defensiva (alvos `≥ 48×48dp`, confirmação dupla em 2 etapas).<br>• Chat simplificado em tempo real via WebSockets (STOMP) + E2EE.<br>• Bloqueio/Desbloqueio instantâneo e Painel de Acessibilidade Dinâmica. | • Taxa Match `> 80%`.<br>• Redução de `90%` em cliques acidentais.<br>• Contraste **WCAG AAA**. |
-| **Release 3 (Onda 3 — IA, Segurança & LGPD)** | IA antifraude própria, biometria facial, quebra-gelo local e LGPD. | • IA Antifraude **Anjo da Guarda** (NLP 13 classes) + Denúncia Rápida com congelamento cautelar.<br>• Assistente Quebra-Gelo local (**BeyondAssistant**, `< 50 ms` via PostgreSQL).<br>• Validação Facial Biométrica com Prova de Vida e **Selo de Verificado 50+**.<br>• Portal de Privacidade LGPD (Exportação JSON e Exclusão Definitiva em até 48h). | • Score SUS `> 85`.<br>• Detecção fake `> 98%`.<br>• Zero vazamentos LGPD. |
+| **Release 3 (Onda 3 — IA, Segurança, LGPD & SUS)** | IA antifraude própria, biometria facial, quebra-gelo local, LGPD e avaliação SUS. | • IA Antifraude **Anjo da Guarda** (NLP 13 classes) + Denúncia Rápida com congelamento cautelar.<br>• Assistente Quebra-Gelo local (**BeyondAssistant**, `< 50 ms` via PostgreSQL).<br>• Validação Facial Biométrica com Prova de Vida e **Selo de Verificado 50+**.<br>• Portal de Privacidade LGPD (Exportação JSON e Exclusão Definitiva em até 48h).<br>• Avaliação de Usabilidade **SUS in-app** para Grupo Focal 50+ (`telemetry`, `V16`). | • Score SUS `≥ 85`.<br>• Detecção fake `> 98%`.<br>• Zero vazamentos LGPD. |
 
 ---
 
@@ -235,8 +234,8 @@ A tabela abaixo concilia integralmente a **Matriz Técnica do Roadmap do Produto
 | **RF10** | **Assistente Quebra-Gelo (`BeyondAssistant`)** | Sugestões automáticas de início de conversa e locais públicos seguros em Sergipe 100% locais via PostgreSQL. | Onda 3 | `ai` (`BeyondAssistant`) | Endpoint `POST /api/v1/ai/icebreaker` gerando **3 opções (`< 20 palavras`) com 1 toque** em `< 50 ms`, sem envio de PII para APIs externas. |
 | **RF11** | **Biometria Facial e Selo 50+** | Validação facial com prova de vida (*anti-spoofing*) no onboarding atestando perfil real. | Onda 3 | `biometrics` + `reconhecimento-facial` | Concessão do **"Selo de Verificado 50+"** somente após validação aprovada e assinatura HS256 íntegra. |
 | **RF12** | **Denúncia Rápida e Moderação** | Canal simplificado no perfil/chat para denunciar perfis ou comportamentos suspeitos. | Onda 3 | `moderation` + `ml-antifraude` | Congelamento/suspensão preventiva cautelar da interação + abertura automática de chamado de auditoria. |
-| **RF13** | **Portal de Privacidade LGPD** | Visualização transparente dos dados pessoais armazenados e exportação estruturada pelo titular. | Onda 3 | `lgpd` (`Data Governance`) | Exportação completa e auditável dos dados do titular em arquivo **`JSON`** (`GET /api/v1/lgpd/export`). |
-| **RF14** | **Exclusão Definitiva (LGPD)** | Solicitação de exclusão definitiva da conta e dados pessoais dentro do sistema. | Onda 3 | `auth` / `lgpd` (`Data Governance`) | Deleção lógica imediata com revogação de sessões e expurgo/anonimização definitiva em até **48 horas**. |
+| **RF13** | **Portal de Privacidade LGPD** | Visualização transparente, exportação JSON completa e exclusão definitiva da conta com SLA de até 48h. | Onda 3 | `lgpd` / `auth` (`Data Governance`) | Exportação auditável em **`JSON`** (`GET /api/v1/lgpd/export`) e exclusão definitiva (`DELETE /api/v1/auth/account`) com revogação de sessões e expurgo biométrico em até **48 horas**. |
+| **RF14** | **Avaliação de Usabilidade SUS** | Coleta estruturada in-app da escala SUS (10 itens Likert) para o Grupo Focal 50+. | Onda 3 | `telemetry` (`V16`) | Cálculo automático (0–100), proteção contra duplicidade/cooldown e meta institucional **Score SUS `≥ 85`**. |
 
 ---
 
@@ -247,7 +246,8 @@ A tabela abaixo concilia integralmente a **Matriz Técnica do Roadmap do Produto
 O microsserviço [`ml-antifraude/`](ml-antifraude/DOCUMENTACAO_IA.md) é a **camada de Inteligência Artificial própria do BeyondTime**, projetada para proteger o público 50+ contra golpes financeiros e engenharia social em tempo real — 100% executada localmente em container Python, sem depender de APIs externas de terceiros:
 - **Dataset e Modelo Próprio:** Pipeline `TfidfVectorizer` + `LogisticRegression` treinado com **50.000 frases balanceadas em 13 classes** (`NORMAL`, `PEDIDO_DINHEIRO`, `FALSO_INTERMEDIARIO`, `PEDIDO_CREDENCIAL`, `INVESTIMENTO_SUSPEITO`, `LINK_MALICIOSO`, `MENSAGEM_SUSPEITA`, `SUBLIMACAO_MENSAGEM`, `EMERGENCIA_FINANCEIRA`, `AMEACA_EXTORSAO`, `ENCOMENDA_TAXA`, `FALSA_DOACAO_HERANCA` e `SONDAGEM_FINANCEIRA`), incluindo *hard negatives* para evitar falsos positivos em conversas legítimas.
 - **Integridade de Artefato:** Verificação automática de hash **SHA-256** (`modelo_anjo.joblib.sha256`) antes do carregamento do modelo.
-- **Proxy Stateless & Alertas Educativos:** O backend Java aciona a análise em RAM com timeout curto (`600 ms`), exibe **alertas educativos claros** (sem acusar criminalmente) e registra *strikes* de risco (`V15`) para congelamento cautelar preventivo em padrões reincidentes de fraude.
+- **Avaliação Científica e Métricas Reais (`avaliar_modelo.py`):** Em validação cruzada estratificada **5-Fold CV** sem *data leakage* dentro do `Pipeline`, o modelo em produção (`LogisticRegression`) obteve **Accuracy `100,0000% ± 0,0000%`** e **F1 Macro `1,0000 ± 0,0000`** (superando `MultinomialNB`: `99,9980%` e sendo `3,5×` mais rápido no CV que `LinearSVC`: `39,98 s` vs `138,90 s`, com probabilidades calibradas nativas); obteve **`10.000/10.000`** acertos no hold-out 80/20 (`0` erros), **`18/18` (`100,00%`)** em frases reais inéditas fora do template (`0/4` falsos positivos em *hard negatives*) e latência média de **`3,62 ms/msg`** (`5,22 ms/msg` no `modelo_anjo.joblib` em produção).
+- **Proxy Stateless & Alertas Educativos:** O backend Java aciona a análise em RAM com timeout curto (`600 ms`), exibe **alertas educativos claros** (sem acusar criminalmente) e registra *strikes* de risco (`V15`) para congelamento cautelar preventivo em padrões reincidentes de fraude; no Mobile com E2EE, a proteção roda 100% on-device via [`localAntifraudGuard.ts`](mobile/src/services/localAntifraudGuard.ts).
 
 ---
 
@@ -305,13 +305,13 @@ sequenceDiagram
 - **Direitos do Titular (LGPD — Lei nº 13.709/2018):**
   - **Minimização:** Telefone, e-mail e endereço residencial nunca são exibidos publicamente no perfil.
   - **Exportação (`RF13`):** Download completo dos dados pessoais em **`JSON`** via Portal de Privacidade.
-  - **Exclusão Definitiva (`RF14`):** Confirmação dupla, deleção lógica imediata com revogação de tokens, remoção biométrica server-to-server e expurgo/anonimização definitiva em até **48 horas**.
+  - **Exclusão Definitiva (`RF13`):** Confirmação dupla, deleção lógica imediata com revogação de tokens, remoção biométrica server-to-server e registro de SLA de expurgo/anonimização em até **48 horas**.
 
 ---
 
 ## 9. Persistência Relacional Normalizada (PostgreSQL — 3FN a 5FN)
 
-O banco de dados relacional PostgreSQL 16 (RF04) é integralmente versionado por **15 migrations Flyway** em [`backend/src/main/resources/db/migration/`](backend/src/main/resources/db/migration/) e validado na inicialização pelo Hibernate (`spring.jpa.hibernate.ddl-auto=validate`):
+O banco de dados relacional PostgreSQL 16 (RF04) é integralmente versionado por **17 migrations Flyway** em [`backend/src/main/resources/db/migration/`](backend/src/main/resources/db/migration/) e validado na inicialização pelo Hibernate (`spring.jpa.hibernate.ddl-auto=validate`):
 
 | Migrations | Escopo e Entregas no Schema |
 | :--- | :--- |
@@ -321,6 +321,7 @@ O banco de dados relacional PostgreSQL 16 (RF04) é integralmente versionado por
 | **`V5` – `V8`** | Evolução da taxonomia 3FN de hobbies (`RF03`), expansão do catálogo 50+, rate limit de login, cascata de integridade referencial (`ON DELETE CASCADE`) e suporte à exclusão de conta (`RF14`). |
 | **`V9` – `V12`** | Cofre criptográfico E2EE do chat (`V9`), desbloqueio biométrico do cofre (`V10`), motivo de bloqueio (`V11`) e índice composto de paginação de mensagens (`V12`). |
 | **`V13` – `V15`** | Prevenção de replay biométrico por `jti` único (`V13`), sessões de *handoff* QR Code (`V14`) e tabela de *strikes* de risco antifraude (`V15`). |
+| **`V16` – `V17`** | Tabela `sus_evaluations` (`RF14` — Grupo Focal 50+) na `V16`; `auth_sessions` com portão biométrico obrigatório por login, constraints `CHECK` (`chk_users_min_age_50`, `confirmed_via_modal`) e trigger `trg_profile_hobbies_max_10` na `V17`. |
 
 ---
 
@@ -330,8 +331,8 @@ O banco de dados relacional PostgreSQL 16 (RF04) é integralmente versionado por
 
 | Módulo / RF | Método & Rota | Descrição |
 | :--- | :--- | :--- |
-| **Auth (`RF01`, `RF14`)** | `POST /api/v1/auth/register` · `POST /login` · `POST /social` · `POST /refresh` · `POST /logout` | Cadastro 50+, login JWT, login social Firebase (Google/Facebook), rotação de token e logout. |
-| **Auth (Senha & Conta)** | `POST /api/v1/auth/forgot-password` · `POST /verify-reset-code` · `POST /reset-password` · `PATCH /change-password` · `GET /me` · `DELETE /account` | Recuperação com código de 6 dígitos, troca de senha, sessão atual e exclusão definitiva LGPD (RF14). |
+| **Auth (`RF01`)** | `POST /api/v1/auth/register` · `POST /login` · `POST /social` · `POST /refresh` · `POST /logout` | Cadastro 50+, login JWT, login social Firebase (Google/Facebook), rotação de token e logout. |
+| **Auth (Senha & LGPD `RF13`)** | `POST /api/v1/auth/forgot-password` · `POST /verify-reset-code` · `POST /reset-password` · `PATCH /change-password` · `GET /me` · `DELETE /account` | Recuperação com código de 6 dígitos, troca de senha, sessão atual e exclusão definitiva LGPD (`RF13`). |
 | **Perfil (`RF02`, `RF09`)** | `GET /api/v1/profiles/me` · `PUT /profiles/me` · `POST /profiles/me/avatar` · `GET /profiles/avatars/{filename}` | Gestão do perfil 50+, preferências de acessibilidade e upload seguro de avatar WebP `400×400`. |
 | **Hobbies (`RF03`)** | `GET /api/v1/hobbies` · `GET /hobbies/catalog` · `GET/PUT /hobbies/users/{userId}/selection` | Catálogo categorizado de hobbies e validação rígida de **3 a 10 interesses** por perfil. |
 | **Sergipe (`RF02`, `RF05`)** | `GET /api/v1/locations/states` · `GET /cities` · `GET /cities/{id}/neighborhoods` · `GET /safe-places` | Municípios sergipanos, bairros e locais públicos seguros sugeridos para encontros. |
@@ -344,6 +345,7 @@ O banco de dados relacional PostgreSQL 16 (RF04) é integralmente versionado por
 | **Biometria (`RF11`)** | `POST /api/v1/profiles/me/verify-biometrics` · `POST /me/biometrics/handoff` · `POST /me/biometrics/submit-video` · `/api/v1/biometrics/handoff/{token}/*` | Verificação biométrica, *handoff* via QR Code e emissão do **Selo de Verificado 50+**. |
 | **Moderação (`RF12`)** | `POST /api/v1/moderation/reports` · `GET /api/v1/moderation/reports/me` | Denúncia rápida com congelamento cautelar imediato da interação e chamado de auditoria. |
 | **LGPD (`RF13`)** | `GET /api/v1/lgpd/export` | Exportação estruturada em `application/json` de todos os dados pessoais do titular. |
+| **Telemetria SUS (`RF14`)** | `POST /api/v1/telemetry/sus` · `GET /me` · `GET /summary` | Coleta de avaliação SUS 50+ (`Q1`–`Q10`), histórico próprio e resumo agregado (`ADMIN`/`MODERATOR`). |
 
 ### 🐍 Microsserviços Python
 - **Biometria Facial (`http://localhost:8000`):** `GET /health`, `GET /challenge`, `POST /register`, `POST /verify`, `GET /verify/token/validate`, `POST /detect_face`, `DELETE /users/{user_id}`, `GET /audit/logs`.
@@ -392,7 +394,7 @@ docker compose ps
 | **Backend Principal** | `beyondtime-backend` | `http://127.0.0.1:8080` | API REST Spring Boot 3 + WebSockets STOMP |
 | **Biometria Facial** | `beyondtime-reconhecimento-facial` | `http://127.0.0.1:8000` | Prova de vida espectral + YuNet/SFace/MiniFASNetV2 |
 | **Anjo da Guarda** | `beyondtime-ia` | `http://127.0.0.1:8001` | API FastAPI NLP Antifraude (13 classes) |
-| **PostgreSQL 16** | `beyondtime-postgres` | `127.0.0.1:5432` | Banco relacional normalizado (Flyway `V1`–`V15`) |
+| **PostgreSQL 16** | `beyondtime-postgres` | `127.0.0.1:5432` | Banco relacional normalizado (Flyway `V1`–`V17`) |
 
 > **Dica:** Para encerrar os containers mantendo os volumes de dados: `docker compose down`.
 
@@ -509,18 +511,18 @@ Estrutura obrigatória: `<tipo>(<escopo>): <descrição em tom imperativo>`
 - **Tomada de Decisão:** `Discussão crítica → Busca de consenso → Votação (1 voto por integrante) → Em caso de empate, decisão final do PO`.
 - **Uso Responsável de IA pela Equipe:** Ferramentas de IA não transferem responsabilidade — todo código incorporado deve ser compreendido, revisado, testado e justificável pelo autor.
 
-> Consulte o passo a passo operacional no [Guia de Commits e GitFlow da Equipe](GUIA_DE_COMMITS_EQUIPE.md).
+> Consulte as regras completas na [Política de Governança, Gestão de Código e Fidelidade ao Planejamento (PDF)](site/public/docs/politica-de-governanca-beyondtime.pdf).
 
 ---
 
 ## 14. Equipe Técnica e Evidências de Participação
 
-| Integrante | Matrícula | Papel Principal |
-| :--- | :---: | :--- |
-| **José Guilherme da Silva Nascimento** | `16034504` | Líder do Projeto, Product Owner (PO), Scrum Master e Desenvolvedor |
-| **Abraão Silva Paixão** | `16035780` | Desenvolvedor e UX |
-| **Paulo Rafael Cardoso Santos** | `16035887` | Desenvolvedor e UX |
-| **Brigitte Lara Rodrigues Pereira da Silva Dantas** | `16035243` | Desenvolvedora e UX |
+| Integrante | Matrícula | Papel Principal | Principais Entregas Auditáveis (Item 3.6.2) |
+| :--- | :---: | :--- | :--- |
+| **José Guilherme da Silva Nascimento** | `16034504` | Líder do Projeto, Product Owner (PO), Scrum Master e Desenvolvedor | Arquitetura geral, Web (`RF01`–`RF09`, Landing Page, WCAG AAA), Mobile/Backend, humanização biométrica `RF11` e janela Δ RGB (`359f472`), revisão de PRs e documentação final. |
+| **Abraão Silva Paixão** | `16035780` | Desenvolvedor e UX | Infra Docker/Nginx/VPS (`bytime.me`), Biometria Facial (`YuNet`/`SFace`), base NLP `ml-antifraude`, `RF01` OAuth/ponte `/mobile-auth`, chat E2EE (`RF07`), `RF10`, `RF11`/`V17` e Portal LGPD (`RF13`). |
+| **Paulo Rafael Cardoso Santos** | `16035887` | Desenvolvedor e UX | Desenvolvimento do aplicativo Mobile React Native/Expo (`RF01` REST, `RF05` descoberta/match animado, `RF06`, `RF07` chat STOMP/E2EE + mídia, `RF08` bloqueio e `RF10` BeyondAssistant + testes Vitest). |
+| **Brigitte Lara Rodrigues Pereira da Silva Dantas** | `16035243` | Desenvolvedora e UX | Expansão do dataset NLP **Anjo da Guarda** para **50.000 frases** (`ml-antifraude`), integração ML ao chat E2EE e denúncia/suspensão cautelar (`RF12` — PRs `#43`/`#47`), além do módulo completo de Avaliação SUS 50+ (`RF14` — PR `#71`, `V16`, backend/Web/Mobile/testes). |
 
 As contribuições individuais são auditáveis por meio do histórico de commits no GitHub, Pull Requests revisados, cartões concluídos no quadro Kanban (GitHub Projects) e atas das reuniões de acompanhamento.
 
@@ -529,12 +531,12 @@ As contribuições individuais são auditáveis por meio do histórico de commit
 ## 15. Documentação Oficial, Critérios de Aceite e Checklist de Entrega
 
 ### 📚 Documentos Homologados no Repositório
-- 📄 [Documentação Geral do Projeto BeyondTime (PDF)](regras/pdfs-oficiais/BeyondTime_Documentacao..pdf)
-- 📄 [Roadmap do Produto — BeyondTime v1.0 (PDF)](regras/pdfs-oficiais/Roadmap%20do%20Produto%20-%20BeyondTime.pdf)
-- 📄 [Planejamento da Funcionalidade de IA — BeyondAssistant (PDF)](regras/pdfs-oficiais/Planejamento%20de%20IA%20-%20BeyondAssistant.pdf)
-- 📄 [Política de Governança, Gestão de Código e Fidelidade ao Planejamento (PDF)](regras/pdfs-oficiais/Politica%20de%20Governanca%20-%20BeyondTime.pdf)
-- 📄 [Política de Governança do Projeto BeyondTime v1.0 (PDF)](regras/pdfs-oficiais/Politica_de_Governanca_BeyondTime_v1.0%20%283%29.pdf)
-- 📘 [Regras Consolidadas (`regras/`)](regras/01-governanca-gitflow-kanban.md) · [Arquitetura do Backend](backend/ARQUITETURA_E_PLANO_BACKEND.md) · [Documentação ML Antifraude](ml-antifraude/DOCUMENTACAO_IA.md) · [Documentação Biometria Facial](reconhecimento-facial/README.md) · [README Site Web](site/README.md) · [README Mobile](mobile/README.md)
+- 📄 [Edital nº 02/2026 — 1º MVP Tópicos Integradores – Silver Economy (PDF)](docs/edital-02-2026-mvp-silver-economy.pdf)
+- 📄 [Política de Governança, Gestão de Código e Fidelidade ao Planejamento v1.0 (PDF)](site/public/docs/politica-de-governanca-beyondtime.pdf)
+- 📘 [Relatório de Desenvolvimento — Acompanhamento do Roadmap](docs/relatorio-de-desenvolvimento.md)
+- 🤖 [Documentação e Avaliação Científica da IA Antifraude — Anjo da Guarda](ml-antifraude/DOCUMENTACAO_IA.md) · [Arquitetura de Inferência em Tempo Real](ml-antifraude/ARQUITETURA_CHAT_TEMPO_REAL.md)
+- 🛡️ [Documentação da Biometria Facial](reconhecimento-facial/README.md)
+- 📋 [Plano Completo do Projeto v5](projeto_beyondtime_v5.md) · [README Site Web](site/README.md) · [README Mobile](mobile/README.md)
 
 ### ✔️ Critérios de Aceite do MVP e Checklist de Entrega (Edital nº 02/2026)
 
