@@ -16,7 +16,6 @@ import {
 import { AccessibleButton } from '../components/AccessibleButton';
 import { BeyondTimeLogo } from '../components/BeyondTimeLogo';
 import {
-  CameraIcon,
   MailIcon,
   MoonIcon,
   ShieldCheckIcon,
@@ -43,7 +42,6 @@ interface HomePlaceholderScreenProps {
   requiresPasswordForDelete?: boolean;
   blockedContacts?: BlockedContactMobile[];
   onUnblockContact?: (id: string) => void;
-  onRepeatFacialVerification: () => void;
   onExportLgpdData?: () => Promise<LgpdExportResponseDto | null>;
   onSignOut: () => void;
   onDeleteAccount?: (password?: string) => Promise<void>;
@@ -58,7 +56,6 @@ export function HomePlaceholderScreen({
   requiresPasswordForDelete,
   blockedContacts,
   onUnblockContact,
-  onRepeatFacialVerification,
   onExportLgpdData,
   onSignOut,
   onDeleteAccount,
@@ -287,7 +284,7 @@ export function HomePlaceholderScreen({
             >
               {userData.isFaceVerified
                 ? 'Identidade verificada por reconhecimento facial'
-                : 'Verificação facial pendente — você pode concluir agora'}
+                : 'Verificação facial obrigatória no login'}
             </Text>
           </View>
         </View>
@@ -402,17 +399,6 @@ export function HomePlaceholderScreen({
         ) : null}
 
         <View style={styles.actions}>
-          <AccessibleButton
-            label={
-              userData.isFaceVerified
-                ? 'Refazer verificação facial'
-                : 'Fazer verificação facial agora'
-            }
-            variant="primary"
-            onPress={onRepeatFacialVerification}
-            iconLeft={<CameraIcon size={20} color={palette.textOnPrimary} />}
-          />
-
           {onExportLgpdData ? (
             <AccessibleButton
               label={isLoadingLgpd ? 'Carregando dados LGPD...' : 'Meus dados e exportação JSON (LGPD)'}
