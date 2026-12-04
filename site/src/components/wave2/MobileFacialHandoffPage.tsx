@@ -7,6 +7,7 @@ import {
 import {
   checkFaceAlignment,
   checkHandoffEnrollmentStatus,
+  humanizeWebBiometricError,
   recordLivenessVideo,
   resolveBiometricsBaseUrl,
   submitHandoffLivenessVideo,
@@ -139,8 +140,8 @@ export function MobileFacialHandoffPage() {
         setStage('ready');
         setMessage(
           enrolled
-            ? 'Posicione seu rosto no oval ou toque em Começar para confirmar sua identidade.'
-            : 'Posicione seu rosto no oval ou toque em Começar para cadastrar sua biometria.'
+            ? 'Posicione seu rosto na moldura e toque em Começar para confirmar sua identidade.'
+            : 'Posicione seu rosto na moldura e toque em Começar.'
         );
         // Tenta abrir a câmera frontal imediatamente para permitir auto-detecção do rosto
         void startCamera(true);
@@ -175,19 +176,15 @@ export function MobileFacialHandoffPage() {
         });
 
         setStage('processing');
-        setMessage(
-          isAlreadyEnrolled
-            ? 'Reconhecendo seu rosto e validando anti-golpe...'
-            : 'Cadastrando seu rosto e validando prova de vida...'
-        );
+        setMessage('Isso leva apenas alguns segundos.');
         await submitHandoffLivenessVideo(handoffToken, recorded);
 
         stopCamera();
         setStage('approved');
         setMessage(
           isAlreadyEnrolled
-            ? 'Identidade reconhecida com sucesso! Você já pode voltar para o computador.'
-            : 'Biometria cadastrada e Selo de Verificado 50+ ativado! Você já pode voltar para o computador.'
+            ? 'Sua identidade foi confirmada com segurança. Você já pode voltar para a tela do computador.'
+            : 'Seu Selo de Verificado 50+ já está ativo! Pode voltar para a tela do computador.'
         );
       } catch (err) {
         setFlashColor(null);
@@ -232,6 +229,15 @@ export function MobileFacialHandoffPage() {
     }, 1000);
   }, [clearCountdownTimer, executeRecordingSequence, handoffToken, sessionInfo, startCamera]);
 
+  const handleRetryFromError = useCallback(() => {
+    sequenceLockRef.current = false;
+    setFlashColor(null);
+    setCountdown(null);
+    setStage('ready');
+    setMessage('Posicione seu rosto na moldura e toque em Começar.');
+    void startCamera(false);
+  }, [startCamera]);
+
   // Auto-detecção do rosto enquanto aguarda na tela inicial com a câmera aberta
   useEffect(() => {
     if (stage !== 'ready' || !cameraActive || sequenceLockRef.current) {
@@ -266,8 +272,8 @@ export function MobileFacialHandoffPage() {
   // ============================================================================
   if (stage === 'countdown' || stage === 'recording') {
     const isColorFlash = stage === 'recording' && flashColor !== null && flashColor !== '#000000';
-    const activeBg = flashColor || '#050811';
-    const ovalBorderColor = stage === 'countdown' ? '#10B981' : isColorFlash ? activeBg : '#FFFFFF';
+    const activeBg = flashColor || '#141012';
+    const ovalBorderColor = isColorFlash ? activeBg : '#FFFFFF';
 
     return (
       <div
@@ -363,22 +369,22 @@ export function MobileFacialHandoffPage() {
   }
 
   // ============================================================================
-  // TELA DE PROCESSAMENTO LIMPA
+  // TELA DE PROCESSAMENTO ACOLHEDORA (PALETA BEYOND TIME)
   // ============================================================================
   if (stage === 'processing') {
     return (
       <div
         style={{
           minHeight: '100dvh',
-          backgroundColor: '#0B0F19',
-          color: '#FFFFFF',
+          backgroundColor: '#FFF9F8',
+          color: '#2A1A20',
           display: 'flex',
           flexDirection: 'column',
           alignItems: 'center',
           justifyContent: 'center',
           padding: '24px',
           textAlign: 'center',
-          fontFamily: 'system-ui, -apple-system, sans-serif',
+          fontFamily: "'Atkinson Hyperlegible', 'Inter', system-ui, sans-serif",
           gap: '16px',
         }}
       >
@@ -388,31 +394,36 @@ export function MobileFacialHandoffPage() {
             width: '54px',
             height: '54px',
             borderRadius: '50%',
-            border: '4px solid rgba(255,255,255,0.2)',
-            borderTopColor: '#10B981',
+            border: '4px solid #EBD9DE',
+            borderTopColor: '#A90025',
             animation: 'spin 0.9s linear infinite',
           }}
         />
         <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
-        <h1 style={{ margin: 0, fontSize: '1.4rem', fontWeight: 700 }}>
-          {isAlreadyEnrolled ? 'Reconhecendo seu rosto...' : 'Cadastrando sua biometria...'}
+        <h1 style={{ margin: 0, fontSize: '1.45rem', fontWeight: 700, color: '#2A1A20' }}>
+          {isAlreadyEnrolled ? 'Conferindo que é você...' : 'Confirmando sua identidade...'}
         </h1>
+        <p style={{ margin: 0, fontSize: '1.02rem', color: '#5E4850', lineHeight: 1.5 }}>
+          Isso leva apenas alguns segundos.
+        </p>
       </div>
     );
   }
+
+  const errorFeedback = stage === 'error' ? humanizeWebBiometricError(message) : null;
 
   return (
     <div
       style={{
         minHeight: '100dvh',
-        backgroundColor: '#FAF7F5',
-        color: '#1F1A1C',
+        backgroundColor: '#FFF9F8',
+        color: '#2A1A20',
         display: 'flex',
         flexDirection: 'column',
         alignItems: 'center',
         justifyContent: 'center',
         padding: '20px 16px',
-        fontFamily: 'system-ui, -apple-system, sans-serif',
+        fontFamily: "'Atkinson Hyperlegible', 'Inter', system-ui, sans-serif",
       }}
     >
       <main
@@ -421,27 +432,40 @@ export function MobileFacialHandoffPage() {
           maxWidth: '440px',
           backgroundColor: '#FFFFFF',
           borderRadius: '20px',
-          padding: '22px 18px',
-          boxShadow: '0 10px 30px rgba(90, 8, 29, 0.08)',
-          border: '1px solid #EAE2DF',
+          padding: '24px 20px',
+          boxShadow: '0 8px 24px rgba(42, 26, 32, 0.06)',
+          border: '1px solid #EBD9DE',
           display: 'flex',
           flexDirection: 'column',
-          gap: '14px',
-          textAlign: 'center',
+          gap: '16px',
+          textAlign: 'left',
         }}
       >
-        <h1 style={{ margin: 0, fontSize: '1.45rem', lineHeight: 1.25, color: '#2B0A12' }}>
+        <span
+          style={{
+            fontSize: '0.78rem',
+            fontWeight: 700,
+            letterSpacing: '0.08em',
+            color: '#A90025',
+          }}
+        >
+          BEYONDTIME • VERIFICAÇÃO FACIAL
+        </span>
+
+        <h1 style={{ margin: 0, fontSize: '1.5rem', lineHeight: 1.25, color: '#2A1A20' }}>
           {stage === 'approved'
-            ? 'Verificação concluída!'
-            : sessionInfo
-              ? `Olá, ${sessionInfo.firstName}!`
-              : 'Verificação Facial'}
+            ? 'Tudo certo por aqui!'
+            : stage === 'error' && errorFeedback
+              ? errorFeedback.title
+              : sessionInfo
+                ? `Olá, ${sessionInfo.firstName}!`
+                : 'Vamos confirmar que é você'}
         </h1>
 
-        {stage !== 'approved' && stage !== 'expired' && (
+        {stage !== 'approved' && stage !== 'expired' && stage !== 'error' && (
           <div
             onClick={() => {
-              if (stage === 'ready' || stage === 'error') {
+              if (stage === 'ready') {
                 void triggerCountdownAndCapture();
               }
             }}
@@ -451,7 +475,7 @@ export function MobileFacialHandoffPage() {
               maxHeight: '360px',
               borderRadius: '18px',
               overflow: 'hidden',
-              backgroundColor: '#111827',
+              backgroundColor: '#1E1519',
               position: 'relative',
               display: 'flex',
               alignItems: 'center',
@@ -497,6 +521,7 @@ export function MobileFacialHandoffPage() {
                   lineHeight: 1.45,
                   margin: 0,
                   maxWidth: '260px',
+                  textAlign: 'center',
                 }}
               >
                 Toque em <strong>Começar</strong> abaixo para abrir sua câmera frontal.
@@ -508,32 +533,83 @@ export function MobileFacialHandoffPage() {
         {stage === 'approved' && (
           <div
             style={{
-              padding: '22px 16px',
-              borderRadius: '16px',
-              backgroundColor: '#ECFDF5',
-              border: '2px solid #059669',
-              color: '#065F46',
-              fontSize: '1.08rem',
-              fontWeight: 600,
+              padding: '18px 16px',
+              borderRadius: '14px',
+              backgroundColor: '#E6F2EA',
+              border: '1.5px solid #1F633B',
+              color: '#1F633B',
+              fontSize: '1.05rem',
+              fontWeight: 700,
               lineHeight: 1.5,
             }}
           >
-            {message}
+            {isAlreadyEnrolled
+              ? 'Sua identidade foi confirmada com segurança. Você já pode voltar para a tela do computador.'
+              : 'Seu Selo de Verificado 50+ já está ativo! Pode voltar para a tela do computador.'}
           </div>
         )}
 
-        {stage !== 'approved' && (
+        {stage === 'error' && errorFeedback && (
+          <div
+            role="status"
+            aria-live="polite"
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '12px',
+            }}
+          >
+            <p style={{ margin: 0, color: '#5E4850', fontSize: '1rem', lineHeight: 1.5 }}>
+              {errorFeedback.body}
+            </p>
+            <div
+              style={{
+                padding: '16px',
+                borderRadius: '14px',
+                backgroundColor: '#FFF9F8',
+                border: '1px solid #EBD9DE',
+                borderLeft: '4px solid #A90025',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '10px',
+              }}
+            >
+              <strong style={{ color: '#9E1C2B', fontSize: '0.96rem' }}>
+                Como facilitar na próxima tentativa
+              </strong>
+              <ol
+                style={{
+                  margin: 0,
+                  paddingLeft: '20px',
+                  color: '#5E4850',
+                  fontSize: '0.96rem',
+                  lineHeight: 1.45,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '6px',
+                }}
+              >
+                {errorFeedback.tips.map((tip) => (
+                  <li key={tip}>{tip}</li>
+                ))}
+              </ol>
+            </div>
+          </div>
+        )}
+
+        {(stage === 'ready' || stage === 'loading' || stage === 'expired') && (
           <p
             role="status"
             aria-live="polite"
             style={{
               margin: 0,
-              padding: '10px 12px',
+              padding: '12px 14px',
               borderRadius: '12px',
-              backgroundColor: stage === 'error' || stage === 'expired' ? '#FEF2F2' : '#F3F4F6',
-              color: stage === 'error' || stage === 'expired' ? '#991B1B' : '#1F2937',
+              backgroundColor: stage === 'expired' ? '#FDECEF' : '#FFF9F8',
+              border: '1px solid #EBD9DE',
+              color: stage === 'expired' ? '#9E1C2B' : '#5E4850',
               fontSize: '0.98rem',
-              lineHeight: 1.4,
+              lineHeight: 1.45,
             }}
           >
             {message}
@@ -543,15 +619,17 @@ export function MobileFacialHandoffPage() {
         {(stage === 'ready' || stage === 'error') && (
           <button
             type="button"
-            onClick={() => void triggerCountdownAndCapture()}
+            onClick={() =>
+              stage === 'error' ? handleRetryFromError() : void triggerCountdownAndCapture()
+            }
             style={{
               width: '100%',
               minHeight: '56px',
               borderRadius: '14px',
               border: 'none',
-              backgroundColor: '#5A081D',
+              backgroundColor: '#A90025',
               color: '#FFFFFF',
-              fontSize: '1.12rem',
+              fontSize: '1.08rem',
               fontWeight: 700,
               cursor: 'pointer',
               padding: '12px 20px',

@@ -60,10 +60,10 @@ def test_rejeicao_sem_rosto():
     try:
         # Vídeo puramente geométrico (círculo sem marcos faciais humanos reais)
         gerar_video_sintetico_com_cores(video_sem_rosto, cores, simular_sucesso=True)
-        sucesso, msg, face_roi = validar_reflexo_delta_rgb(video_sem_rosto, cores)
+        sucesso, msg, face_roi, _ = validar_reflexo_delta_rgb(video_sem_rosto, cores)
         print(f"  -> Resultado: sucesso={sucesso}, mensagem='{msg}'")
         assert not sucesso, "Deveria rejeitar vídeo sem face humana detectada"
-        assert msg == "Nenhum rosto identificado no vídeo", f"Mensagem esperada diferente: {msg}"
+        assert "Nenhum rosto identificado no vídeo" in msg, f"Mensagem esperada diferente: {msg}"
         print("  -> Rejeição sem rosto: PASSOU ✅")
     finally:
         if os.path.exists(video_sem_rosto):
@@ -119,12 +119,12 @@ def test_algoritmo_delta_rgb():
 
     try:
         gerar_video_sintetico_com_cores(video_valido, cores_esperadas, simular_sucesso=True)
-        sucesso, msg, face_roi = validar_reflexo_delta_rgb(video_valido, cores_esperadas, mock_roi=roi_simulada)
+        sucesso, msg, face_roi, _ = validar_reflexo_delta_rgb(video_valido, cores_esperadas, mock_roi=roi_simulada)
         print(f"  -> Teste com reflexo real: {'PASSOU ✅' if sucesso else 'FALHOU ❌'} ({msg})")
         assert sucesso, "Deveria aprovar vídeo com reflexo correto"
 
         gerar_video_sintetico_com_cores(video_invalido, cores_esperadas, simular_sucesso=False)
-        falha, msg_falha, _ = validar_reflexo_delta_rgb(video_invalido, cores_esperadas, mock_roi=roi_simulada)
+        falha, msg_falha, _, _ = validar_reflexo_delta_rgb(video_invalido, cores_esperadas, mock_roi=roi_simulada)
         print(f"  -> Teste com spoofing (sem reflexo): {'PASSOU ✅' if not falha else 'FALHOU ❌'} ({msg_falha})")
         assert not falha, "Deveria reprovar vídeo sem reflexo correto"
 

@@ -18,7 +18,9 @@ import {
   ActivityIndicator,
   AppState,
   Linking,
+  Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   useWindowDimensions,
@@ -28,7 +30,8 @@ import { CameraView, useCameraPermissions } from 'expo-camera';
 import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AccessibleButton } from '../components/AccessibleButton';
-import { CameraIcon, RefreshIcon, ShieldCheckIcon } from '../components/Icons';
+import { BeyondTimeSymbol } from '../components/BeyondTimeLogo';
+import { CameraIcon, RefreshIcon } from '../components/Icons';
 import { OnboardingHeader } from '../components/OnboardingHeader';
 import { BIOMETRIA_API_URL } from '../config/env';
 import {
@@ -37,6 +40,11 @@ import {
   type VerifyBiometricsResponse,
 } from '../services/authService';
 import { useTheme } from '../theme/ThemeContext';
+import { humanizeBiometricError } from '../utils/biometricFeedback';
+import {
+  awaitRecordingWithFallbackStop,
+  computeBiometricRecordingPlan,
+} from '../utils/biometricRecordingPlan';
 
 const CHALLENGE_TIMEOUT_MS = 15000;
 
@@ -100,6 +108,7 @@ export default function FaceCaptureScreen({
 
   const [stage, setStage] = useState<CaptureStage>('ready');
   const [cameraReady, setCameraReady] = useState(false);
+  const [finalizingCapture, setFinalizingCapture] = useState(false);
   const [countdown, setCountdown] = useState<number | null>(null);
   const [flashColor, setFlashColor] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -110,6 +119,22 @@ export default function FaceCaptureScreen({
       countdownTimerRef.current = null;
     }
   }, []);
+
+  const handleCameraReady = useCallback(() => {
+    setCameraReady(true);
+  }, []);
+
+  const handleCameraMountError = useCallback(() => {
+    clearCountdownTimer();
+    sequenceLockRef.current = false;
+    setFinalizingCapture(false);
+    setFlashColor(null);
+    setCountdown(null);
+    setErrorMessage(
+      'Não foi possível iniciar a câmera frontal neste aparelho. Feche outros aplicativos que estejam usando a câmera e tente novamente.'
+    );
+    setStage('error');
+  }, [clearCountdownTimer]);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -144,19 +169,30 @@ export default function FaceCaptureScreen({
 
     if (!session?.accessToken) {
       sequenceLockRef.current = false;
+      setFinalizingCapture(false);
       setErrorMessage('Sua sessão expirou. Volte e faça login novamente para validar seu rosto.');
+      setStage('error');
+      return;
+    }
+
+    if (Platform.OS === 'web') {
+      sequenceLockRef.current = false;
+      setFinalizingCapture(false);
+      setErrorMessage('A gravação de vídeo biométrica requer o aplicativo no Android ou iOS.');
       setStage('error');
       return;
     }
 
     if (!cameraRef.current) {
       sequenceLockRef.current = false;
+      setFinalizingCapture(false);
       setErrorMessage('A câmera não está pronta ainda. Aguarde um instante e tente novamente.');
       setStage('error');
       return;
     }
 
     setStage('recording');
+    setFinalizingCapture(false);
     setCountdown(null);
     setErrorMessage(null);
 
@@ -165,31 +201,55 @@ export default function FaceCaptureScreen({
       const challenge = await fetchChallenge(biometricsBaseUrl);
       if (!isMountedRef.current) return;
 
+      const plan = computeBiometricRecordingPlan(
+        challenge.colors.length,
+        challenge.flash_duration_ms
+      );
+
       // Baseline escuro inicial + flashes lentos sincronizados com validar_reflexo_delta_rgb
       setFlashColor('#000000');
-      const recordPromise = cameraRef.current.recordAsync({ maxDuration: 10 });
-      await sleep(550);
+      const recordPromise = cameraRef.current.recordAsync({
+        maxDuration: plan.maxDurationSeconds,
+      });
+      await sleep(plan.baselineMs);
       if (!isMountedRef.current) {
-        cameraRef.current?.stopRecording();
+        try {
+          cameraRef.current?.stopRecording();
+        } catch {
+          // Silencia erro caso o gravador nativo já tenha encerrado durante desmontagem.
+        }
         return;
       }
 
-      const flashDuration = Math.max(950, challenge.flash_duration_ms || 1050);
       for (const color of challenge.colors) {
         if (!isMountedRef.current) {
-          cameraRef.current?.stopRecording();
+          try {
+            cameraRef.current?.stopRecording();
+          } catch {
+            // Silencia erro caso o gravador nativo já tenha encerrado durante desmontagem.
+          }
           return;
         }
         setFlashColor(COLOR_MAP[color] || '#FFFFFF');
-        await sleep(flashDuration);
+        await sleep(plan.flashDurationMs);
       }
 
       setFlashColor('#000000');
-      await sleep(300);
-      cameraRef.current?.stopRecording();
-      const video = await recordPromise;
+      await sleep(plan.tailMs);
+
+      setFinalizingCapture(true);
       setFlashColor(null);
-      await sleep(350); // tempo para o SO finalizar a escrita do arquivo MP4
+
+      const video = await awaitRecordingWithFallbackStop({
+        recordPromise,
+        stopRecording: () => {
+          cameraRef.current?.stopRecording();
+        },
+        timeoutMs: plan.finalizeTimeoutMs,
+      });
+
+      setFinalizingCapture(false);
+      await sleep(250); // tempo para o SO finalizar a escrita do arquivo MP4
 
       if (!isMountedRef.current) return;
       if (!video?.uri) {
@@ -216,6 +276,7 @@ export default function FaceCaptureScreen({
       onVerified?.(video.uri, grantedBadge);
     } catch (err: unknown) {
       if (!isMountedRef.current) return;
+      setFinalizingCapture(false);
       setFlashColor(null);
       setCountdown(null);
       sequenceLockRef.current = false;
@@ -234,6 +295,7 @@ export default function FaceCaptureScreen({
     sequenceLockRef.current = true;
 
     clearCountdownTimer();
+    setFinalizingCapture(false);
     setErrorMessage(null);
     setFlashColor(null);
     setCountdown(3);
@@ -259,6 +321,7 @@ export default function FaceCaptureScreen({
   const handleRetry = useCallback(() => {
     clearCountdownTimer();
     sequenceLockRef.current = false;
+    setFinalizingCapture(false);
     setFlashColor(null);
     setCountdown(null);
     setErrorMessage(null);
@@ -269,6 +332,7 @@ export default function FaceCaptureScreen({
   const handleCancel = useCallback(() => {
     clearCountdownTimer();
     sequenceLockRef.current = false;
+    setFinalizingCapture(false);
     setFlashColor(null);
     setCountdown(null);
     onCancel?.();
@@ -302,25 +366,47 @@ export default function FaceCaptureScreen({
         ) : (
           <View style={styles.topSpacer} />
         )}
-        <View style={styles.permissionContent}>
+        <ScrollView
+          contentContainerStyle={styles.editorialScroll}
+          showsVerticalScrollIndicator={false}
+        >
+          <View style={styles.brandRow}>
+            <BeyondTimeSymbol size={38} />
+            <Text style={[styles.eyebrow, { color: palette.primaryText, fontSize: fs(13) }]}>
+              ACESSO À CÂMERA
+            </Text>
+          </View>
+
+          <Text style={[styles.editorialTitle, { color: palette.textPrimary, fontSize: fs(26) }]}>
+            {isPermissionBlocked
+              ? 'Libere a câmera para continuar'
+              : 'Precisamos abrir a câmera frontal'}
+          </Text>
+
+          <Text style={[styles.editorialBody, { color: palette.textSecondary, fontSize: fs(16) }]}>
+            {isPermissionBlocked
+              ? 'O acesso à câmera está bloqueado neste aparelho. Abra as configurações do celular, ative a permissão de câmera para o BeyondTime e depois toque em "Já ativei a câmera".'
+              : 'A câmera será usada apenas agora por cerca de cinco segundos, para confirmar que é você mesmo.'}
+          </Text>
+
           <View
             style={[
-              styles.permissionIconCircle,
-              { backgroundColor: palette.primarySoft, borderColor: palette.border },
+              styles.editorialNoteBox,
+              {
+                backgroundColor: palette.surface,
+                borderColor: palette.border,
+                borderLeftColor: palette.primary,
+              },
             ]}
           >
-            <CameraIcon size={34} color={palette.primaryText} />
+            <Text style={[styles.noteTitle, { color: palette.textPrimary, fontSize: fs(15) }]}>
+              Sua privacidade vem primeiro
+            </Text>
+            <Text style={[styles.noteText, { color: palette.textSecondary, fontSize: fs(14) }]}>
+              O vídeo não fica salvo na sua galeria, não grava áudio e nunca aparece no seu perfil.
+            </Text>
           </View>
-          <Text style={[styles.title, { color: palette.textPrimary, fontSize: fs(24) }]}>
-            {isPermissionBlocked
-              ? 'Libere a câmera nas configurações'
-              : 'Precisamos da sua câmera'}
-          </Text>
-          <Text style={[styles.subtitle, { color: palette.textSecondary, fontSize: fs(16) }]}>
-            {isPermissionBlocked
-              ? 'A permissão da câmera foi bloqueada neste celular. Como o reconhecimento facial é obrigatório para sua segurança, toque no botão abaixo para abrir as configurações do aparelho e ativar a câmera do BeyondTime.'
-              : 'A câmera frontal grava um vídeo curto de 3 segundos apenas para confirmar que é você mesmo. O vídeo não fica salvo no celular nem aparece no seu perfil.'}
-          </Text>
+
           <View style={styles.actionsFullWidth}>
             {isPermissionBlocked ? (
               <>
@@ -355,29 +441,41 @@ export default function FaceCaptureScreen({
               <AccessibleButton label="Voltar" variant="outline" onPress={handleCancel} />
             )}
           </View>
-        </View>
+        </ScrollView>
       </View>
     );
   }
 
-  // ---------------------------------------------------------------- Processamento limpo
+  // ---------------------------------------------------------------- Processamento acolhedor
   if (stage === 'processing') {
     return (
-      <View style={styles.processingScreen}>
-        <StatusBar style="light" />
-        <ActivityIndicator size="large" color="#10B981" />
-        <Text style={[styles.processingTitle, { fontSize: fs(22) }]}>
-          {isAlreadyEnrolled ? 'Reconhecendo seu rosto...' : 'Cadastrando sua biometria...'}
+      <View
+        style={[
+          styles.processingScreen,
+          {
+            backgroundColor: palette.background,
+            paddingTop: insets.top,
+            paddingBottom: insets.bottom,
+          },
+        ]}
+      >
+        <StatusBar style={isDark ? 'light' : 'dark'} />
+        <BeyondTimeSymbol size={52} />
+        <ActivityIndicator size="large" color={palette.primary} />
+        <Text style={[styles.processingTitle, { color: palette.textPrimary, fontSize: fs(23) }]}>
+          {isAlreadyEnrolled ? 'Conferindo que é você...' : 'Confirmando sua identidade...'}
         </Text>
-        <Text style={[styles.processingSubtitle, { fontSize: fs(15) }]}>
-          Validando prova de vida com segurança. Aguarde alguns instantes.
+        <Text style={[styles.processingSubtitle, { color: palette.textSecondary, fontSize: fs(16) }]}>
+          Isso leva apenas alguns segundos.
         </Text>
       </View>
     );
   }
 
-  // ---------------------------------------------------------------- Erro amigável
+  // ---------------------------------------------------------------- Retorno humanizado 50+
   if (stage === 'error') {
+    const feedback = humanizeBiometricError(errorMessage);
+    const shouldGoBack = feedback.actionLabel === 'Voltar para entrar' && Boolean(onCancel);
     return (
       <View
         style={[
@@ -389,50 +487,77 @@ export default function FaceCaptureScreen({
           },
         ]}
       >
+        <StatusBar style={isDark ? 'light' : 'dark'} />
         {onCancel ? (
           <OnboardingHeader onBack={handleCancel} backLabel="Voltar" />
         ) : (
           <View style={styles.topSpacer} />
         )}
-        <View style={styles.errorContent}>
+        <ScrollView
+          contentContainerStyle={styles.editorialScroll}
+          showsVerticalScrollIndicator={false}
+        >
+          <View style={styles.brandRow}>
+            <BeyondTimeSymbol size={36} />
+            <Text style={[styles.eyebrow, { color: palette.primaryText, fontSize: fs(13) }]}>
+              VERIFICAÇÃO FACIAL
+            </Text>
+          </View>
+
+          <Text style={[styles.editorialTitle, { color: palette.textPrimary, fontSize: fs(26) }]}>
+            {feedback.title}
+          </Text>
+
+          <Text style={[styles.editorialBody, { color: palette.textSecondary, fontSize: fs(16) }]}>
+            {feedback.body}
+          </Text>
+
           <View
             style={[
-              styles.errorCard,
-              { backgroundColor: palette.surface, borderColor: palette.border },
+              styles.editorialNoteBox,
+              {
+                backgroundColor: palette.surface,
+                borderColor: palette.border,
+                borderLeftColor: palette.primary,
+              },
             ]}
           >
-            <View
-              style={[
-                styles.errorIconCircle,
-                { backgroundColor: palette.primarySoft, borderColor: palette.primary },
-              ]}
-            >
-              <ShieldCheckIcon size={32} color={palette.primaryText} />
+            <Text style={[styles.noteTitle, { color: palette.textPrimary, fontSize: fs(15) }]}>
+              Como facilitar na próxima tentativa
+            </Text>
+            <View style={styles.tipsStack}>
+              {feedback.tips.map((tip, index) => (
+                <View key={tip} style={styles.tipRow}>
+                  <View
+                    style={[
+                      styles.tipNumBadge,
+                      { backgroundColor: palette.primarySoft, borderColor: palette.border },
+                    ]}
+                  >
+                    <Text style={[styles.tipNumText, { color: palette.primaryText, fontSize: fs(13) }]}>
+                      {index + 1}
+                    </Text>
+                  </View>
+                  <Text style={[styles.tipRowText, { color: palette.textSecondary, fontSize: fs(15) }]}>
+                    {tip}
+                  </Text>
+                </View>
+              ))}
             </View>
-            <Text style={[styles.title, { color: palette.textPrimary, fontSize: fs(23) }]}>
-              Não foi possível confirmar agora
-            </Text>
-            <Text style={[styles.subtitle, { color: palette.textSecondary, fontSize: fs(16) }]}>
-              {errorMessage ||
-                'Fique de frente para a câmera em um ambiente iluminado e tente novamente.'}
-            </Text>
-            <Text style={[styles.errorHint, { color: palette.textMuted, fontSize: fs(14) }]}>
-              Dica: aumente o brilho da tela e mantenha o rosto centralizado durante as cores.
-            </Text>
           </View>
 
           <View style={styles.actionsFullWidth}>
             <AccessibleButton
-              label="Tentar novamente"
+              label={feedback.actionLabel}
               variant="primary"
-              onPress={handleRetry}
+              onPress={shouldGoBack ? handleCancel : handleRetry}
               iconLeft={<RefreshIcon size={20} color={palette.textOnPrimary} />}
             />
-            {onCancel && (
+            {onCancel && !shouldGoBack && (
               <AccessibleButton label="Voltar" variant="outline" onPress={handleCancel} />
             )}
           </View>
-        </View>
+        </ScrollView>
       </View>
     );
   }
@@ -441,24 +566,23 @@ export default function FaceCaptureScreen({
   // Mantém a mesma instância de <CameraView> montada entre ready -> countdown -> recording
   // para evitar reinicialização da câmera e falhas de recordAsync no Android.
   const isCleanFullscreen = stage === 'countdown' || stage === 'recording';
-  const isColorFlash = stage === 'recording' && flashColor !== null && flashColor !== '#000000';
-  const activeBg = isCleanFullscreen ? flashColor || '#050811' : palette.background;
+  const isShowingFlashSurface = isCleanFullscreen && !finalizingCapture;
+  const isColorFlash =
+    stage === 'recording' && !finalizingCapture && flashColor !== null && flashColor !== '#000000';
+  const activeBg = isCleanFullscreen ? flashColor || '#141012' : palette.background;
 
-  // Proporções equivalentes ao MobileFacialHandoffPage.tsx (oval menor nos flashes para maximizar luz)
-  const ovalWidth = isColorFlash
-    ? Math.min(windowWidth * 0.52, 200)
-    : isCleanFullscreen
-      ? Math.min(windowWidth * 0.72, 290)
-      : Math.min(windowWidth * 0.68, 270);
-  const ovalHeight = isColorFlash
-    ? Math.min(windowHeight * 0.34, 250)
-    : isCleanFullscreen
-      ? Math.min(windowHeight * 0.48, 370)
-      : Math.min(windowHeight * 0.42, 330);
+  // Mantém dimensões constantes durante todo isCleanFullscreen para não acionar relayout nativo do CameraView em gravação,
+  // e oval compacto na etapa ready para manter o botão Começar visível mesmo com fonte em 160%.
+  const ovalWidth = isCleanFullscreen
+    ? Math.min(windowWidth * 0.54, 208)
+    : Math.min(windowWidth * 0.60, 232);
+  const ovalHeight = isCleanFullscreen
+    ? Math.min(windowHeight * 0.35, 260)
+    : Math.min(windowHeight * 0.34, 260);
 
   const ovalBorderColor =
     stage === 'countdown'
-      ? '#10B981'
+      ? '#FFFFFF'
       : isColorFlash
         ? activeBg
         : stage === 'recording'
@@ -478,8 +602,8 @@ export default function FaceCaptureScreen({
       ]}
     >
       <StatusBar
-        hidden={isCleanFullscreen}
-        style={isCleanFullscreen ? 'light' : isDark ? 'light' : 'dark'}
+        hidden={isShowingFlashSurface}
+        style={isShowingFlashSurface ? 'light' : isDark ? 'light' : 'dark'}
       />
 
       {!isCleanFullscreen && onCancel && (
@@ -490,10 +614,10 @@ export default function FaceCaptureScreen({
         {!isCleanFullscreen && (
           <View style={styles.readyHeader}>
             <Text style={[styles.title, { color: palette.textPrimary, fontSize: fs(24) }]}>
-              {isAlreadyEnrolled ? 'Confirme seu rosto' : 'Verificação Facial'}
+              {isAlreadyEnrolled ? 'Olhe para a câmera' : 'Vamos confirmar seu rosto'}
             </Text>
             <Text style={[styles.subtitle, { color: palette.textSecondary, fontSize: fs(15) }]}>
-              Posicione seu rosto dentro do oval e toque em{' '}
+              Encaixe o rosto dentro da moldura e toque em{' '}
               <Text style={{ fontWeight: '700', color: palette.textPrimary }}>Começar</Text>.
             </Text>
           </View>
@@ -520,9 +644,9 @@ export default function FaceCaptureScreen({
             facing="front"
             mode="video"
             mute
-            mirror
             videoQuality="480p"
-            onCameraReady={() => setCameraReady(true)}
+            onCameraReady={handleCameraReady}
+            onMountError={handleCameraMountError}
           />
 
           {/* Emissão extra de cor pura sobre o oval durante o flash para maximizar reflexo ΔRGB */}
@@ -531,7 +655,7 @@ export default function FaceCaptureScreen({
               pointerEvents="none"
               style={[
                 StyleSheet.absoluteFill,
-                { backgroundColor: activeBg, opacity: 0.38 },
+                { backgroundColor: activeBg, opacity: 0.42 },
               ]}
             />
           )}
@@ -549,8 +673,8 @@ export default function FaceCaptureScreen({
         {!isCleanFullscreen && (
           <View style={styles.readyFooter}>
             <Text style={[styles.readyTip, { color: palette.textMuted, fontSize: fs(14) }]}>
-              A contagem regressiva de 3 segundos iniciará e a tela piscará cores suaves. Mantenha o
-              rosto parado olhando para a câmera.
+              Ao tocar em Começar, conte até três e olhe para a câmera enquanto as cores aparecem na
+              tela.
             </Text>
             <AccessibleButton
               label={cameraReady ? 'Começar' : 'Abrindo a câmera...'}
@@ -562,6 +686,25 @@ export default function FaceCaptureScreen({
           </View>
         )}
       </View>
+
+      {/* Overlay de finalização mantendo o CameraView montado até recordPromise resolver */}
+      {finalizingCapture && (
+        <View
+          style={[styles.finalizingOverlay, { backgroundColor: palette.background }]}
+          accessibilityLiveRegion="polite"
+        >
+          <BeyondTimeSymbol size={52} />
+          <ActivityIndicator size="large" color={palette.primary} />
+          <Text style={[styles.processingTitle, { color: palette.textPrimary, fontSize: fs(23) }]}>
+            Só um instante...
+          </Text>
+          <Text
+            style={[styles.processingSubtitle, { color: palette.textSecondary, fontSize: fs(16) }]}
+          >
+            Finalizando a gravação para conferir seu rosto com segurança.
+          </Text>
+        </View>
+      )}
     </View>
   );
 }
@@ -579,64 +722,90 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     padding: 24,
   },
-  permissionContent: {
-    flex: 1,
-    alignItems: 'center',
+  editorialScroll: {
+    flexGrow: 1,
     justifyContent: 'center',
     paddingHorizontal: 24,
-    gap: 16,
+    paddingTop: 12,
+    paddingBottom: 32,
+    gap: 18,
   },
-  permissionIconCircle: {
-    width: 76,
-    height: 76,
-    borderRadius: 38,
-    borderWidth: 1.5,
+  brandRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  eyebrow: {
+    fontWeight: '700',
+    letterSpacing: 0.9,
+  },
+  editorialTitle: {
+    fontWeight: '700',
+    lineHeight: 34,
+  },
+  editorialBody: {
+    lineHeight: 24,
+  },
+  editorialNoteBox: {
+    borderRadius: 16,
+    borderWidth: 1,
+    borderLeftWidth: 4,
+    padding: 18,
+    gap: 10,
+  },
+  noteTitle: {
+    fontWeight: '700',
+  },
+  noteText: {
+    lineHeight: 21,
+  },
+  tipsStack: {
+    gap: 10,
+  },
+  tipRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+  },
+  tipNumBadge: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
+    marginTop: 1,
+  },
+  tipNumText: {
+    fontWeight: '700',
+  },
+  tipRowText: {
+    flex: 1,
+    lineHeight: 22,
   },
   processingScreen: {
     flex: 1,
-    backgroundColor: '#0B0F19',
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 28,
     gap: 16,
   },
   processingTitle: {
-    color: '#FFFFFF',
     fontWeight: '700',
     textAlign: 'center',
   },
   processingSubtitle: {
-    color: '#CBD5E1',
     textAlign: 'center',
-    lineHeight: 22,
+    lineHeight: 23,
+    maxWidth: 320,
   },
-  errorContent: {
-    flex: 1,
-    justifyContent: 'center',
-    paddingHorizontal: 24,
-    gap: 20,
-  },
-  errorCard: {
-    borderRadius: 22,
-    borderWidth: 1.5,
-    padding: 22,
-    alignItems: 'center',
-    gap: 12,
-  },
-  errorIconCircle: {
-    width: 68,
-    height: 68,
-    borderRadius: 34,
-    borderWidth: 1.5,
+  finalizingOverlay: {
+    ...StyleSheet.absoluteFillObject,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  errorHint: {
-    textAlign: 'center',
-    lineHeight: 20,
-    marginTop: 4,
+    paddingHorizontal: 28,
+    gap: 16,
+    zIndex: 20,
   },
   fullscreenCenter: {
     alignItems: 'center',

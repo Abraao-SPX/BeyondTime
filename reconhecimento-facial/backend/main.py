@@ -15,6 +15,7 @@ import ipaddress
 import cv2
 import numpy as np
 from typing import Optional
+from liveness_rgb import avaliar_sequencia_delta_rgb
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request, Query
 from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
@@ -1207,68 +1208,10 @@ def validar_reflexo_delta_rgb(
         for f in raw_frames
     ]
 
-    # 2. Baseline de iluminação inicial (média dos primeiros frames com tela escura ~400ms)
-    base_count = max(1, min(6, int(total_frames * 0.10)))
-    base_vals = [extrair_cor_media_face(f, face_roi) for f in frames_rot[:base_count]]
-    b_base = max(float(np.mean([v[0] for v in base_vals])), 1.0)
-    g_base = max(float(np.mean([v[1] for v in base_vals])), 1.0)
-    r_base = max(float(np.mean([v[2] for v in base_vals])), 1.0)
-
-    # 3. Recorta a janela temporal onde as 3 cores piscam (~10% até ~94% do vídeo, excluindo baseline inicial e cauda escura)
-    start_color_idx = min(base_count, max(1, total_frames - 6))
-    end_color_idx = max(start_color_idx + len(cores_esperadas) * 2, int(total_frames * 0.94))
-    frames_restantes = frames_rot[start_color_idx:min(total_frames, end_color_idx)]
-
-    total_validos = len(frames_restantes)
-    if total_validos < 6:
-        return False, f"Vídeo com frames insuficientes ({total_validos} frames).", face_roi, rot_code
-
-    segmento = max(1, total_validos // len(cores_esperadas))
-    respostas_corretas = 0
-
-    for cor_idx, cor in enumerate(cores_esperadas):
-        cor_esperada = cor.strip().upper()
-        # Amostra múltiplos frames no miolo de cada cor (descartando 20% das bordas de transição da câmera)
-        margem = max(1, segmento // 5) if segmento >= 5 else 0
-        inicio = cor_idx * segmento + margem
-        fim = (cor_idx + 1) * segmento - margem
-        janela = frames_restantes[inicio:max(inicio + 1, fim)]
-
-        cor_validada = False
-        for f in janela:
-            b_atual, g_atual, r_atual = extrair_cor_media_face(f, face_roi)
-            delta_r = (r_atual - r_base) / r_base
-            delta_g = (g_atual - g_base) / g_base
-            delta_b = (b_atual - b_base) / b_base
-
-            diff_r = r_atual - r_base
-            diff_g = g_atual - g_base
-            diff_b = b_atual - b_base
-
-            # Exige dominância clara do canal da cor esperada sobre os demais canais
-            # calibrado para funcionar também em ambientes internos iluminados (mantendo fotos estáticas em 0/3)
-            if cor_esperada == "VERMELHO":
-                if delta_r > max(delta_g, delta_b) * 1.05 and (delta_r > 0.022 or diff_r > 1.4):
-                    cor_validada = True
-                    break
-            elif cor_esperada == "AZUL":
-                if delta_b > max(delta_r, delta_g) * 1.05 and (delta_b > 0.022 or diff_b > 1.4):
-                    cor_validada = True
-                    break
-            elif cor_esperada == "VERDE":
-                if delta_g > max(delta_r, delta_b) * 1.05 and (delta_g > 0.022 or diff_g > 1.4):
-                    cor_validada = True
-                    break
-
-        if cor_validada:
-            respostas_corretas += 1
-
-    # Em ambientes reais, validar 2 de 3 cores garante que é uma pessoa real (fotos pontuam 0/3)
-    minimo_exigido = 2 if len(cores_esperadas) >= 3 else len(cores_esperadas)
-    if respostas_corretas >= minimo_exigido:
-        return True, "Reflexo espectral correspondente à pele real.", face_roi, rot_code
-
-    return False, f"Reflexo não compatível ({respostas_corretas}/{len(cores_esperadas)} cores validadas).", face_roi, rot_code
+    # 2. Extrai as médias BGR do rosto por frame e avalia a sequência temporal/espectral (ΔRGB)
+    amostras_bgr = [extrair_cor_media_face(f, face_roi) for f in frames_rot]
+    aprovado, _, mensagem = avaliar_sequencia_delta_rgb(amostras_bgr, cores_esperadas)
+    return aprovado, mensagem, face_roi, rot_code
 
 def calcular_distancia_usuario(probe_embedding: np.ndarray, user: dict) -> float:
     """

@@ -703,3 +703,64 @@ export async function upsertMyProfile(
     onSessionRefreshed
   );
 }
+
+export type SusPlatformType = 'WEB' | 'MOBILE_ANDROID' | 'MOBILE_IOS' | 'MOBILE';
+export type SusUsabilityGrade = 'EXCELENTE' | 'BOM' | 'REGULAR' | 'CRITICO';
+
+export interface SubmitSusEvaluationPayload {
+  platform?: SusPlatformType;
+  focusGroupCohort?: string | null;
+  q1: number;
+  q2: number;
+  q3: number;
+  q4: number;
+  q5: number;
+  q6: number;
+  q7: number;
+  q8: number;
+  q9: number;
+  q10: number;
+  comments?: string | null;
+}
+
+export interface SusEvaluationResponse {
+  id: string;
+  userId: string;
+  platform: SusPlatformType;
+  focusGroupCohort: string | null;
+  q1: number;
+  q2: number;
+  q3: number;
+  q4: number;
+  q5: number;
+  q6: number;
+  q7: number;
+  q8: number;
+  q9: number;
+  q10: number;
+  susScore: number;
+  usabilityGrade: SusUsabilityGrade;
+  meetsTargetAbove85: boolean;
+  comments: string | null;
+  createdAt: string;
+}
+
+export async function submitSusEvaluation(
+  session: AuthSession,
+  payload: SubmitSusEvaluationPayload
+): Promise<SusEvaluationResponse> {
+  return requestJson<SusEvaluationResponse>(
+    '/api/v1/telemetry/sus',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    session.accessToken
+  );
+}
+
+export async function fetchMySusEvaluations(
+  session: AuthSession
+): Promise<SusEvaluationResponse[]> {
+  return requestJson<SusEvaluationResponse[]>('/api/v1/telemetry/sus/me', {}, session.accessToken);
+}

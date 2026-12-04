@@ -650,33 +650,18 @@ export function AppNavigator() {
     const session: AuthSession = initialSession;
     let cancelled = false;
 
-    async function bootstrapWave2() {
+    async function bootstrapDiscoveryAndBlocks() {
       setIsLoadingWave2(true);
       setWave2Error(null);
       try {
-        myKeyPairRef.current = await initMobileChatE2ee(session);
-        if (cancelled) return;
-        if (myKeyPairRef.current?.warningMessage) {
-          setWave2Error(myKeyPairRef.current.warningMessage);
-        }
-
-        const [discDtos, convDtos, blockDtos] = await Promise.all([
+        const [discDtos, blockDtos] = await Promise.all([
           fetchDiscoveryProfiles(session, { limit: 30 }),
-          fetchChatConversations(session),
           fetchBlockedContacts(session),
         ]);
         if (cancelled) return;
 
         setRemoteDiscoveryProfiles(discDtos.map(mapDiscoveryDtoToRankedProfile));
         setBlockedContacts(blockDtos.map(mapBlockDtoToBlockedContact));
-        const mappedConvs = await Promise.all(
-          convDtos.map((dto) =>
-            mapConversationDtoToChatConversation(dto, session.userId, myKeyPairRef.current)
-          )
-        );
-        if (!cancelled) {
-          setConversations(mappedConvs);
-        }
       } catch (error) {
         if (!cancelled) {
           setWave2Error(
@@ -693,7 +678,44 @@ export function AppNavigator() {
       }
     }
 
-    void bootstrapWave2();
+    async function bootstrapChatAndE2ee() {
+      try {
+        const [keyPair, convDtos] = await Promise.all([
+          initMobileChatE2ee(session),
+          fetchChatConversations(session),
+        ]);
+        if (cancelled) return;
+
+        myKeyPairRef.current = keyPair;
+        const e2eeWarning = keyPair?.warningMessage ?? null;
+        if (e2eeWarning) {
+          setWave2Error((prev) => prev ?? e2eeWarning);
+        }
+
+        const mappedConvs = await Promise.all(
+          convDtos.map((dto) =>
+            mapConversationDtoToChatConversation(dto, session.userId, keyPair)
+          )
+        );
+        if (!cancelled) {
+          setConversations(mappedConvs);
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setWave2Error(
+            (prev) =>
+              prev ??
+              getFriendlyApiError(
+                error,
+                'Não foi possível conectar ao servidor BeyondTime para carregar seus dados.'
+              )
+          );
+        }
+      }
+    }
+
+    void bootstrapDiscoveryAndBlocks();
+    void bootstrapChatAndE2ee();
 
     const stomp = createChatStompConnection(session, {
       onMessage: (incoming: EncryptedMessageDto) => {
@@ -1613,6 +1635,7 @@ export function AppNavigator() {
 
                 {activeTab === 'profile' && (
                   <HomePlaceholderScreen
+                    authSession={authSession}
                     userData={onboardingData}
                     isSocialAccount={isSocialAccount}
                     requiresPasswordForDelete={requiresPasswordForDelete}

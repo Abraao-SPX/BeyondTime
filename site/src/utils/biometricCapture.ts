@@ -29,6 +29,221 @@ export interface FaceAlignmentResult {
   message?: string;
 }
 
+export interface HumanizedWebBiometricError {
+  title: string;
+  body: string;
+  tips: string[];
+}
+
+export function humanizeWebBiometricError(rawMessage?: string | null): HumanizedWebBiometricError {
+  const msg = (rawMessage || '').trim().toLowerCase();
+
+  if (
+    msg.includes('não suporta gravação') ||
+    msg.includes('nao suporta gravacao') ||
+    msg.includes('requer o aplicativo')
+  ) {
+    return {
+      title: 'Navegador sem suporte para vídeo',
+      body: 'Este navegador não conseguiu iniciar a gravação pela câmera. Tente abrir o link no Google Chrome ou Safari atualizado.',
+      tips: [
+        'Se estiver usando um navegador interno de aplicativo (ex.: WhatsApp), toque nos três pontos e escolha "Abrir no navegador".',
+        'Use o Google Chrome (Android) ou Safari (iPhone) atualizado.',
+      ],
+    };
+  }
+
+  if (msg.includes('muitas tentativas') || msg.includes('429') || msg.includes('aguarde 1 minuto')) {
+    return {
+      title: 'Vamos dar uma pequena pausa',
+      body: 'Você fez várias tentativas em sequência. Aguarde cerca de um minutinho para tentar de novo com calma.',
+      tips: [
+        'Aproveite para ir para um lugar com luz suave de frente para o rosto.',
+        'Quando estiver pronto, toque no botão abaixo para recomeçar.',
+      ],
+    };
+  }
+
+  if (
+    msg.includes('fail-closed') ||
+    msg.includes('falha interna') ||
+    msg.includes('modelo anti-spoofing') ||
+    msg.includes('serviço de biometria indisponível') ||
+    msg.includes('servico de biometria indisponivel') ||
+    msg.includes('não configurado') ||
+    msg.includes('nao configurado') ||
+    msg.includes('processar a verificação facial') ||
+    msg.includes('processar a verificacao facial') ||
+    msg.includes('http 5')
+  ) {
+    return {
+      title: 'Serviço temporariamente instável',
+      body: 'Nosso sistema de verificação passou por uma instabilidade rápida agora. Não se preocupe — você não fez nada errado.',
+      tips: [
+        'Aguarde alguns segundos e toque para tentar novamente.',
+        'Se o aviso continuar, tente novamente em alguns instantes.',
+      ],
+    };
+  }
+
+  if (
+    msg.includes('gravação demorou') ||
+    msg.includes('gravacao demorou') ||
+    msg.includes('muito curto') ||
+    msg.includes('frames insuficientes') ||
+    msg.includes('arquivo de vídeo') ||
+    msg.includes('arquivo de video') ||
+    msg.includes('capturar o vídeo') ||
+    msg.includes('capturar o video') ||
+    msg.includes('capturar o vídeo da câmera') ||
+    msg.includes('vídeo de prova de vida vazio') ||
+    msg.includes('video de prova de vida vazio') ||
+    msg.includes('tamanho máximo') ||
+    msg.includes('tamanho maximo')
+  ) {
+    return {
+      title: 'A gravação não ficou completa',
+      body: 'O vídeo curto não terminou de gravar corretamente antes do envio. Basta tentar novamente sem fechar a página.',
+      tips: [
+        'Mantenha o celular firme e não bloqueie a tela enquanto as cores estiverem aparecendo.',
+        'Se o aparelho estiver lento, feche outras abas abertas e tente de novo.',
+      ],
+    };
+  }
+
+  if (
+    msg.includes('não reconhecido') ||
+    msg.includes('nao reconhecido') ||
+    msg.includes('não corresponde') ||
+    msg.includes('nao corresponde') ||
+    msg.includes('titular')
+  ) {
+    return {
+      title: 'Não reconhecemos você desta vez',
+      body: 'A imagem capturada ficou diferente do rosto cadastrado na sua conta. Vamos tentar novamente com calma.',
+      tips: [
+        'Retire óculos escuros, boné ou chapéu antes de começar.',
+        'Mantenha o rosto de frente e em uma altura confortável para a câmera.',
+      ],
+    };
+  }
+
+  if (
+    msg.includes('fraude detectada') ||
+    msg.includes('tela/monitor') ||
+    msg.includes('foto impressa') ||
+    msg.includes('apresentação em tela') ||
+    msg.includes('apresentacao em tela')
+  ) {
+    return {
+      title: 'Precisamos ver você ao vivo',
+      body: 'A confirmação facial precisa acontecer diretamente com você olhando para a câmera, sem fotos ou outra tela na frente.',
+      tips: [
+        'Olhe diretamente para a câmera frontal em um lugar bem iluminado.',
+        'Evite reflexos fortes de óculos ou luzes piscando atrás de você.',
+      ],
+    };
+  }
+
+  if (
+    msg.includes('reflexo') ||
+    msg.includes('cores validadas') ||
+    msg.includes('delta') ||
+    msg.includes('prova de vida')
+  ) {
+    return {
+      title: 'A luz não chegou bem ao seu rosto',
+      body: 'Não deu para perceber o brilho das cores no seu rosto desta vez. Isso costuma acontecer quando a tela está escura ou há muita luz atrás de você.',
+      tips: [
+        'Aumente o brilho da tela quase ao máximo.',
+        'Fique de frente para um lugar iluminado, sem janela ou lâmpada forte atrás da cabeça.',
+        'Mantenha o rosto parado e olhando para a câmera até as cores terminarem.',
+      ],
+    };
+  }
+
+  if (
+    msg.includes('nenhum rosto') ||
+    msg.includes('isolar um rosto') ||
+    msg.includes('rosto nítido') ||
+    msg.includes('rosto nitido') ||
+    msg.includes('detecção facial') ||
+    msg.includes('deteccao facial')
+  ) {
+    return {
+      title: 'Não conseguimos ver seu rosto com clareza',
+      body: 'Para confirmar sua identidade, seu rosto precisa aparecer inteiro, de frente e bem nítido dentro da moldura.',
+      tips: [
+        'Deixe todo o rosto dentro da moldura, a cerca de um palmo e meio de distância.',
+        'Limpe a câmera frontal com um pano macio se a imagem estiver embaçada.',
+      ],
+    };
+  }
+
+  if (
+    msg.includes('expirad') ||
+    msg.includes('token de sessão') ||
+    msg.includes('token de sessao') ||
+    msg.includes('token de desafio')
+  ) {
+    return {
+      title: 'O tempo desta tentativa acabou',
+      body: 'Essa confirmação ficou aberta por mais tempo do que o esperado. Basta iniciar uma nova tentativa agora.',
+      tips: [
+        'Toque no botão abaixo assim que estiver com o rosto enquadrado.',
+        'Todo o processo leva cerca de cinco segundos.',
+      ],
+    };
+  }
+
+  if (
+    msg.includes('permissão') ||
+    msg.includes('permissao') ||
+    msg.includes('navegador') ||
+    msg.includes('https') ||
+    msg.includes('câmera') ||
+    msg.includes('camera')
+  ) {
+    return {
+      title: 'Não conseguimos abrir a câmera agora',
+      body: 'Verifique se o navegador tem permissão para usar a câmera frontal e tente novamente.',
+      tips: [
+        'Autorize o acesso à câmera quando o navegador perguntar.',
+        'Feche outros aplicativos ou abas que estejam usando a câmera.',
+      ],
+    };
+  }
+
+  if (
+    msg.includes('demorou') ||
+    msg.includes('conectar') ||
+    msg.includes('conexão') ||
+    msg.includes('conexao') ||
+    msg.includes('indisponível') ||
+    msg.includes('indisponivel') ||
+    msg.includes('internet') ||
+    msg.includes('network')
+  ) {
+    return {
+      title: 'A conexão oscilou por um instante',
+      body: 'Não conseguimos concluir o envio da sua verificação agora. Confira se a internet está funcionando e tente de novo.',
+      tips: [
+        'Fique em um local com sinal estável de Wi-Fi ou dados móveis.',
+        'Evite fechar a aba até aparecer a confirmação na tela.',
+      ],
+    };
+  }
+
+  return {
+    title: 'Vamos tentar mais uma vez',
+    body: 'Não foi possível concluir a confirmação do seu rosto agora, mas basta ajustar a luz e tentar novamente com tranquilidade.',
+    tips: [
+      'Aumente um pouco o brilho da tela e olhe de frente para a câmera.',
+      'Mantenha o rosto parado até as cores terminarem.',
+    ],
+  };
+}
+
 export const BIOMETRIC_COLOR_HEX: Record<string, string> = {
   VERMELHO: '#FF0000',
   AZUL: '#0000FF',
