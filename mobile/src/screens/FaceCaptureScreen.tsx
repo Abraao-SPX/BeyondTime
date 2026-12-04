@@ -18,6 +18,7 @@ import {
   ActivityIndicator,
   AppState,
   Linking,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -37,6 +38,10 @@ import {
   type VerifyBiometricsResponse,
 } from '../services/authService';
 import { useTheme } from '../theme/ThemeContext';
+import {
+  awaitRecordingWithFallbackStop,
+  computeBiometricRecordingPlan,
+} from '../utils/biometricRecordingPlan';
 
 const CHALLENGE_TIMEOUT_MS = 15000;
 
@@ -100,6 +105,7 @@ export default function FaceCaptureScreen({
 
   const [stage, setStage] = useState<CaptureStage>('ready');
   const [cameraReady, setCameraReady] = useState(false);
+  const [finalizingCapture, setFinalizingCapture] = useState(false);
   const [countdown, setCountdown] = useState<number | null>(null);
   const [flashColor, setFlashColor] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -110,6 +116,22 @@ export default function FaceCaptureScreen({
       countdownTimerRef.current = null;
     }
   }, []);
+
+  const handleCameraReady = useCallback(() => {
+    setCameraReady(true);
+  }, []);
+
+  const handleCameraMountError = useCallback(() => {
+    clearCountdownTimer();
+    sequenceLockRef.current = false;
+    setFinalizingCapture(false);
+    setFlashColor(null);
+    setCountdown(null);
+    setErrorMessage(
+      'Não foi possível iniciar a câmera frontal neste aparelho. Feche outros aplicativos que estejam usando a câmera e tente novamente.'
+    );
+    setStage('error');
+  }, [clearCountdownTimer]);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -144,19 +166,30 @@ export default function FaceCaptureScreen({
 
     if (!session?.accessToken) {
       sequenceLockRef.current = false;
+      setFinalizingCapture(false);
       setErrorMessage('Sua sessão expirou. Volte e faça login novamente para validar seu rosto.');
+      setStage('error');
+      return;
+    }
+
+    if (Platform.OS === 'web') {
+      sequenceLockRef.current = false;
+      setFinalizingCapture(false);
+      setErrorMessage('A gravação de vídeo biométrica requer o aplicativo no Android ou iOS.');
       setStage('error');
       return;
     }
 
     if (!cameraRef.current) {
       sequenceLockRef.current = false;
+      setFinalizingCapture(false);
       setErrorMessage('A câmera não está pronta ainda. Aguarde um instante e tente novamente.');
       setStage('error');
       return;
     }
 
     setStage('recording');
+    setFinalizingCapture(false);
     setCountdown(null);
     setErrorMessage(null);
 
@@ -165,31 +198,55 @@ export default function FaceCaptureScreen({
       const challenge = await fetchChallenge(biometricsBaseUrl);
       if (!isMountedRef.current) return;
 
+      const plan = computeBiometricRecordingPlan(
+        challenge.colors.length,
+        challenge.flash_duration_ms
+      );
+
       // Baseline escuro inicial + flashes lentos sincronizados com validar_reflexo_delta_rgb
       setFlashColor('#000000');
-      const recordPromise = cameraRef.current.recordAsync({ maxDuration: 10 });
-      await sleep(550);
+      const recordPromise = cameraRef.current.recordAsync({
+        maxDuration: plan.maxDurationSeconds,
+      });
+      await sleep(plan.baselineMs);
       if (!isMountedRef.current) {
-        cameraRef.current?.stopRecording();
+        try {
+          cameraRef.current?.stopRecording();
+        } catch {
+          // Silencia erro caso o gravador nativo já tenha encerrado durante desmontagem.
+        }
         return;
       }
 
-      const flashDuration = Math.max(950, challenge.flash_duration_ms || 1050);
       for (const color of challenge.colors) {
         if (!isMountedRef.current) {
-          cameraRef.current?.stopRecording();
+          try {
+            cameraRef.current?.stopRecording();
+          } catch {
+            // Silencia erro caso o gravador nativo já tenha encerrado durante desmontagem.
+          }
           return;
         }
         setFlashColor(COLOR_MAP[color] || '#FFFFFF');
-        await sleep(flashDuration);
+        await sleep(plan.flashDurationMs);
       }
 
       setFlashColor('#000000');
-      await sleep(300);
-      cameraRef.current?.stopRecording();
-      const video = await recordPromise;
+      await sleep(plan.tailMs);
+
+      setFinalizingCapture(true);
       setFlashColor(null);
-      await sleep(350); // tempo para o SO finalizar a escrita do arquivo MP4
+
+      const video = await awaitRecordingWithFallbackStop({
+        recordPromise,
+        stopRecording: () => {
+          cameraRef.current?.stopRecording();
+        },
+        timeoutMs: plan.finalizeTimeoutMs,
+      });
+
+      setFinalizingCapture(false);
+      await sleep(250); // tempo para o SO finalizar a escrita do arquivo MP4
 
       if (!isMountedRef.current) return;
       if (!video?.uri) {
@@ -216,6 +273,7 @@ export default function FaceCaptureScreen({
       onVerified?.(video.uri, grantedBadge);
     } catch (err: unknown) {
       if (!isMountedRef.current) return;
+      setFinalizingCapture(false);
       setFlashColor(null);
       setCountdown(null);
       sequenceLockRef.current = false;
@@ -234,6 +292,7 @@ export default function FaceCaptureScreen({
     sequenceLockRef.current = true;
 
     clearCountdownTimer();
+    setFinalizingCapture(false);
     setErrorMessage(null);
     setFlashColor(null);
     setCountdown(3);
@@ -259,6 +318,7 @@ export default function FaceCaptureScreen({
   const handleRetry = useCallback(() => {
     clearCountdownTimer();
     sequenceLockRef.current = false;
+    setFinalizingCapture(false);
     setFlashColor(null);
     setCountdown(null);
     setErrorMessage(null);
@@ -269,6 +329,7 @@ export default function FaceCaptureScreen({
   const handleCancel = useCallback(() => {
     clearCountdownTimer();
     sequenceLockRef.current = false;
+    setFinalizingCapture(false);
     setFlashColor(null);
     setCountdown(null);
     onCancel?.();
@@ -441,20 +502,17 @@ export default function FaceCaptureScreen({
   // Mantém a mesma instância de <CameraView> montada entre ready -> countdown -> recording
   // para evitar reinicialização da câmera e falhas de recordAsync no Android.
   const isCleanFullscreen = stage === 'countdown' || stage === 'recording';
-  const isColorFlash = stage === 'recording' && flashColor !== null && flashColor !== '#000000';
+  const isColorFlash =
+    stage === 'recording' && !finalizingCapture && flashColor !== null && flashColor !== '#000000';
   const activeBg = isCleanFullscreen ? flashColor || '#050811' : palette.background;
 
-  // Proporções equivalentes ao MobileFacialHandoffPage.tsx (oval menor nos flashes para maximizar luz)
-  const ovalWidth = isColorFlash
-    ? Math.min(windowWidth * 0.52, 200)
-    : isCleanFullscreen
-      ? Math.min(windowWidth * 0.72, 290)
-      : Math.min(windowWidth * 0.68, 270);
-  const ovalHeight = isColorFlash
-    ? Math.min(windowHeight * 0.34, 250)
-    : isCleanFullscreen
-      ? Math.min(windowHeight * 0.48, 370)
-      : Math.min(windowHeight * 0.42, 330);
+  // Mantém dimensões constantes durante todo isCleanFullscreen para não acionar relayout nativo do CameraView em gravação
+  const ovalWidth = isCleanFullscreen
+    ? Math.min(windowWidth * 0.54, 208)
+    : Math.min(windowWidth * 0.68, 270);
+  const ovalHeight = isCleanFullscreen
+    ? Math.min(windowHeight * 0.35, 260)
+    : Math.min(windowHeight * 0.42, 330);
 
   const ovalBorderColor =
     stage === 'countdown'
@@ -520,9 +578,9 @@ export default function FaceCaptureScreen({
             facing="front"
             mode="video"
             mute
-            mirror
             videoQuality="480p"
-            onCameraReady={() => setCameraReady(true)}
+            onCameraReady={handleCameraReady}
+            onMountError={handleCameraMountError}
           />
 
           {/* Emissão extra de cor pura sobre o oval durante o flash para maximizar reflexo ΔRGB */}
@@ -531,7 +589,7 @@ export default function FaceCaptureScreen({
               pointerEvents="none"
               style={[
                 StyleSheet.absoluteFill,
-                { backgroundColor: activeBg, opacity: 0.38 },
+                { backgroundColor: activeBg, opacity: 0.42 },
               ]}
             />
           )}
@@ -562,6 +620,19 @@ export default function FaceCaptureScreen({
           </View>
         )}
       </View>
+
+      {/* Overlay de finalização mantendo o CameraView montado até recordPromise resolver */}
+      {finalizingCapture && (
+        <View style={styles.finalizingOverlay} accessibilityLiveRegion="polite">
+          <ActivityIndicator size="large" color="#10B981" />
+          <Text style={[styles.processingTitle, { fontSize: fs(22) }]}>
+            Finalizando captura...
+          </Text>
+          <Text style={[styles.processingSubtitle, { fontSize: fs(15) }]}>
+            Preparando seu vídeo com segurança. Aguarde um instante.
+          </Text>
+        </View>
+      )}
     </View>
   );
 }
@@ -611,6 +682,15 @@ const styles = StyleSheet.create({
     color: '#CBD5E1',
     textAlign: 'center',
     lineHeight: 22,
+  },
+  finalizingOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: '#0B0F19',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 28,
+    gap: 16,
+    zIndex: 20,
   },
   errorContent: {
     flex: 1,
